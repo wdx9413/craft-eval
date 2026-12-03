@@ -1,0 +1,10 @@
+{
+  "schema": "craft-eval.calibration.v1",
+  "description": "Calibration manifest for the v1 business gold set. Both judge manifests read the same samples.json, so the gold set has one source of truth.",
+  "dir": ".",
+  "command": ["node", "judge.mjs"],
+  "repeats": 3,
+  "minimum_accuracy": 0.9,
+  "minimum_consistency": 1,
+  "samples_file": "samples.json"
+}

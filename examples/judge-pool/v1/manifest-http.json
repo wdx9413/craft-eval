@@ -1,0 +1,10 @@
+{
+  "schema": "craft-eval.calibration.v1",
+  "description": "Same gold set graded by a real model through an OpenAI-compatible gateway. The rubric for each sample states the correct business behaviour; scores come from the model, never from string matching.",
+  "dir": ".",
+  "command": ["node", "../../judge-workspace/judge-http.mjs"],
+  "repeats": 2,
+  "minimum_accuracy": 0.8,
+  "minimum_consistency": 0.8,
+  "samples_file": "samples.json"
+}
