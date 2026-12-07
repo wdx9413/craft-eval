@@ -1,12 +1,12 @@
 import type { JsonObject } from 'craft-common-store-local';
-import { DEFAULT_RULES, Sanitizer } from '@craft/capability-datasec/rules';
+import { redactionPort, type RedactionPort } from './redaction-port.ts';
 
 export interface EgressProviderBinding { base_url: string; chat_path: string }
 export interface EgressRequestBinding { url: string; body: JsonObject }
 
 const SENSITIVE_PROPERTY = /(?:password|passwd|pwd|token|secret|credential|api[_-]?key|authorization|cookie)/iu;
 
-function scrubText(value: string, sanitizer: Sanitizer): string {
+function scrubText(value: string, sanitizer: RedactionPort): string {
   return sanitizer.text(value).replace(/((?:api[_-]?key|authorization|cookie|password|secret|credential|token)["']?\s*[:=]\s*["']?(?:bearer\s+)?)([^\s"',;}]+)/giu, "$1[REDACTED]");
 }
 
@@ -18,7 +18,7 @@ function redactExample(value: unknown, depth: number): unknown {
   return value;
 }
 
-function scrubValue(value: unknown, sanitizer: Sanitizer, depth = 0, sensitive = false, schema = false): unknown {
+function scrubValue(value: unknown, sanitizer: RedactionPort, depth = 0, sensitive = false, schema = false): unknown {
   if (depth > 64) throw new Error("Model request nesting exceeds redaction limit");
   if (typeof value === "string") return sensitive && !schema ? "[REDACTED]" : scrubText(value, sanitizer);
   if (Array.isArray(value)) return value.map(item => scrubValue(item, sanitizer, depth + 1, sensitive, schema));
@@ -38,6 +38,5 @@ function scrubValue(value: unknown, sanitizer: Sanitizer, depth = 0, sensitive =
 export function sanitizeModelEgressRequest<T extends EgressRequestBinding>(spec: EgressProviderBinding, request: T): T {
   if (request.url !== `${spec.base_url}${spec.chat_path}`) throw new Error("Model request destination does not match the configured provider");
   if (!request.body || typeof request.body !== "object" || Array.isArray(request.body)) throw new Error("Model request body must be an object");
-  const sanitizer = new Sanitizer(DEFAULT_RULES.map(rule => ({ ...rule, enabled: true })), () => "[REDACTED]");
-  return { ...request, body: scrubValue(request.body, sanitizer) as JsonObject };
+  return { ...request, body: scrubValue(request.body, redactionPort()) as JsonObject };
 }

@@ -24,7 +24,7 @@
 ## 已知的两处并存实现
 
 1. `craft-eval/src/evaluation.ts` —— 受控执行器，产出 `plan.json` + `results/*.json`。
-2. `craft/core/evaluation.ts` 与 `craft/capability/craft-eval/suite.ts` —— 主仓内置评测（三账本：capability / safety / value）。
+2. `craft/core/evaluation.ts` 与 `craft/eval-conformance/suite.ts` —— 主仓内置评测（三账本：capability / safety / value）。一致性套件已于 2026-12-07 从本仓库搬入 `craft`（ADR-0051）；本仓库只保留通用引擎。
 
 两者**语义不同，不可互相替代**：
 

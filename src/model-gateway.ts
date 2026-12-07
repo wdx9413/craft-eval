@@ -3,9 +3,9 @@ import { normalizeModelPricing, type CraftModelConfig, type ModelProtocol, type 
 export type { ModelPricing } from "./settings.ts";
 import { text } from 'craft-common-base';
 import { stableDigest } from "./digest.ts";
-import { DEFAULT_RULES, Sanitizer } from '@craft/capability-datasec/rules';
 import { sanitizeModelEgressRequest } from "./model-egress-security.ts";
 import { setTimeout as delay } from "node:timers/promises";
+import { redactionPort } from "./redaction-port.ts";
 
 /**
  * The model gateway.
@@ -241,7 +241,7 @@ export function buildChatRequest(spec: ModelProviderSpec, options: {
   const maxTokens = options.max_tokens ?? 4096;
   if (!Number.isSafeInteger(maxTokens) || maxTokens < 1) throw new Error("max_tokens must be a positive safe integer");
   if (!Array.isArray(options.messages) || !options.messages.length) throw new Error("chat request requires at least one message");
-  const sanitizer = new Sanitizer(DEFAULT_RULES.map((rule) => ({ ...rule, enabled: true })), () => "[REDACTED]");
+  const sanitizer = redactionPort();
   const scrub = (value: string): string => sanitizer.text(value).replace(/((?:api[_-]?key|authorization|cookie|password|secret|token)["']?\s*[:=]\s*["']?(?:bearer\s+)?)([^\s"',;}]+)/giu, "$1[REDACTED]");
   const redactExample = (value: unknown, depth: number): unknown => {
     if (depth > 64) throw new Error("Model request nesting exceeds redaction limit");

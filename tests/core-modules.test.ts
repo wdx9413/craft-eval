@@ -57,20 +57,6 @@ import {
   abstractAcrossTrajectories,
 } from '../src/trajectory-abstraction.js';
 import { ARITHMETIC, COUNTING_TASKS, DETERMINISTIC_TASKS } from '../src/cases.js';
-import {
-  checkFor,
-  CONTEXT_SUPPLY_MARKER,
-  MEMORY_SUPPLY_MARKER,
-  contextSupplyAidedPrompt,
-  contextSupplyControlPrompt,
-  evalCases,
-  evaluationSuite,
-  memorySupplyAidedPrompt,
-  memorySupplyControlPrompt,
-  PROACTIVE_ACT,
-  PROACTIVE_SCENARIOS,
-  proactivePrompt,
-} from '../src/eval-cases.js';
 import { normalizeModelPricing } from '../src/settings.js';
 import { sanitizeModelEgressRequest } from '../src/model-egress-security.js';
 
@@ -377,23 +363,12 @@ test('trajectory abstraction only generalises a repeated failure across distinct
   assert.throws(() => abstractAcrossTrajectories({ trajectories: [failed('a')], scope: '' }), /scope/);
 });
 
-test('declared evaluation cases and prompts stay internally consistent', () => {
+test('declared generic evaluation tasks stay internally consistent', () => {
+  // The Craft-owned cases moved to the craft repository with the implementation
+  // they describe; this file keeps the engine-level fixtures.
   assert.equal(ARITHMETIC.expected, '391');
   assert.ok(DETERMINISTIC_TASKS.length >= 1);
   assert.ok(COUNTING_TASKS.length >= 1);
-  const all = evalCases();
-  assert.equal(new Set(all.map((item) => item.case.id)).size, all.length);
-  assert.ok(all.some((item) => item.case.axis === 'general_evolution'));
-  const suite = evaluationSuite();
-  assert.equal(suite.case_count, all.length);
-  assert.equal(checkFor(all[0]!.case.id), all[0]!.check);
-  assert.equal(checkFor('missing'), null);
-  assert.match(contextSupplyControlPrompt(), /unknown/);
-  assert.match(contextSupplyAidedPrompt(), new RegExp(CONTEXT_SUPPLY_MARKER));
-  assert.match(memorySupplyControlPrompt(), /unknown/);
-  assert.match(memorySupplyAidedPrompt(), new RegExp(MEMORY_SUPPLY_MARKER));
-  assert.match(proactivePrompt(PROACTIVE_SCENARIOS[0]!), new RegExp(PROACTIVE_SCENARIOS[0]!.situation.slice(0, 20)));
-  assert.ok([PROACTIVE_ACT, 'skip'].includes(PROACTIVE_SCENARIOS[0]!.expected));
 });
 
 test('settings pricing and egress redaction reject unsafe input', () => {

@@ -234,10 +234,17 @@ export async function loadScenario(path: string): Promise<Scenario> {
  * Each case carries a step prefix and can be resumed by filtering out steps
  * before the checkpoint. This keeps execution evidence in the same format.
  */
+/**
+ * A case produced by {@link scenarioCases}. `checks` is always present: an
+ * absent list means "no checks", which materialises as an empty array, so a
+ * caller never has to distinguish "missing" from "none".
+ */
+export type ScenarioCase = Case & { checks: Check[] };
+
 export function scenarioCases(
   scenario: Scenario,
   options: { resumeAfter?: string; trials?: number } = {},
-): Case[] {
+): ScenarioCase[] {
   const resumeIndex =
     options.resumeAfter === undefined
       ? -1
@@ -253,7 +260,7 @@ export function scenarioCases(
   if (!Number.isInteger(trials) || trials < 1 || trials > 20) {
     throw new Error('scenario trials must be 1..20');
   }
-  const cases: Case[] = [];
+  const cases: ScenarioCase[] = [];
   for (const [index, step] of selected.entries()) {
     const stepChecks = [...(step.checks ?? [])];
     for (const checkpoint of scenario.checkpoints ?? []) {
@@ -263,7 +270,7 @@ export function scenarioCases(
     }
     const isLast = index === selected.length - 1;
     const checks = isLast ? [...stepChecks, ...scenario.final_checks] : stepChecks;
-    const base: Case = {
+    const base: ScenarioCase = {
       id: `${scenario.scenario_id}.${step.id}`,
       timeout_s: step.timeout_s ?? 30,
       checks,
@@ -357,9 +364,12 @@ export async function runScenario(
   scenario: Scenario,
   options: ScenarioRunOptions,
 ): Promise<ScenarioRunResult> {
+  // `scenarioCases` always assigns a checks array — an absent list means "no
+  // checks", which it materialises as an empty array — so the nullish fallback
+  // here would be a branch no caller can reach.
   const selectedCases = scenarioCases(scenario, { resumeAfter: options.resumeAfter }).map((item) => ({
     ...item,
-    ...((item.checks ?? []).length === 0
+    ...(item.checks.length === 0
       ? { checks: [{ id: `step_exit_${item.id.slice(scenario.scenario_id.length + 1)}`, kind: 'exit_code' as const, equals: 0 }] }
       : {}),
   }));
