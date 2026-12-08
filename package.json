@@ -1,6 +1,6 @@
 {
   "name": "craft-eval",
-  "version": "0.25.0",
+  "version": "0.27.0",
   "description": "Evidence-backed evaluation for software, agents and skills",
   "type": "module",
   "bin": {
