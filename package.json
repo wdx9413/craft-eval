@@ -1,6 +1,6 @@
 {
   "name": "craft-eval",
-  "version": "0.27.0",
+  "version": "0.28.0",
   "description": "Evidence-backed evaluation for software, agents and skills",
   "type": "module",
   "bin": {
@@ -124,8 +124,9 @@
     "typescript": "7.0.2"
   },
   "dependencies": {
-    "craft-common-base": "0.24.0",
-    "craft-common-store-local": "0.24.0"
+    "craft-common-base": "0.28.0",
+    "craft-common-settings": "0.28.0",
+    "craft-common-store-local": "0.28.0"
   },
   "repository": {
     "type": "git",

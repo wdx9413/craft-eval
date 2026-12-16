@@ -13,14 +13,15 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CRAFT_CORE = join(ROOT, "craft", "core");
 const EVAL_SRC = join(ROOT, "craft-eval", "src");
 
+// model-gateway and model-egress-security are no longer copies: both repos are
+// thin wrappers over craft-common-base/model-compat, so there is nothing to
+// keep in sync line by line.
 const DERIVED = [
   { name: "eval-cases", budget: 2 },
   { name: "eval-suite", budget: 2 },
   { name: "verification-sensor", budget: 2 },
   { name: "compaction", budget: 1 },
   { name: "token-budget", budget: 1 },
-  { name: "model-gateway", budget: 5 },
-  { name: "model-egress-security", budget: 3 },
   { name: "governance-pinning", budget: 2 },
   { name: "context-retrieval-capture", budget: 3 },
   { name: "trajectory-abstraction", budget: 2 },

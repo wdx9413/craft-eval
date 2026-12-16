@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 
 import { startHttpMocks, type HttpMockServer } from './http-mock.js';
 import { probeLoopback } from './loopback.js';
+import { hostJudgePrompt, resolveHostJudge, runHostJudge } from './host-judge.js';
 import { prepareTaskInput, validateTaskContext } from './task-context.js';
 
 import {
@@ -686,12 +687,14 @@ function checkList(value: unknown, name: string): Check[] {
         throw new Error('tool_call with_arguments must be an object');
       }
     } else if (kind === 'model_graded') {
+      // The command is optional: without one, the installed Host CLI judges.
       if (
-        !Array.isArray(check.command) ||
-        check.command.length === 0 ||
-        check.command.some((arg) => typeof arg !== 'string' || arg === '')
+        check.command !== undefined &&
+        (!Array.isArray(check.command) ||
+          check.command.length === 0 ||
+          check.command.some((arg) => typeof arg !== 'string' || arg === ''))
       ) {
-        throw new Error('model_graded requires a non-empty command array');
+        throw new Error('model_graded.command must be a non-empty array of strings when provided');
       }
       relativePath(check.answer, 'model_graded.answer');
       if (
@@ -2018,16 +2021,37 @@ async function check(
         const value = process.env[name];
         if (value !== undefined && value !== '') judgeEnv[name] = value;
       }
-      const outcome = await runJudge(
-        // The judge command is an evaluation asset, not part of the tested
-        // project, so it is resolved with the same placeholders as the other
-        // evaluator-owned paths. Without this, a suite can only reach a judge
-        // that was copied into the subject workspace.
-        ((item.command as string[]) ?? []).map((argument) => expandSubjects(argument)),
-        sandbox,
-        Math.max(1, Math.floor(timeoutSeconds)),
-        judgeEnv,
-      );
+      const judgeCommand = ((item.command as string[]) ?? []).map((argument) => expandSubjects(argument));
+      // No judge command configured: use the Host CLI already installed and
+      // authenticated on this machine. This is convenience, not independence:
+      // the evidence records `host_cli` / `independent: false`.
+      const hostJudge = judgeCommand.length ? null : resolveHostJudge();
+      let outcome: { exitCode: number | null; issue: string | null; stdout: string; stderr: string };
+      if (hostJudge) {
+        let answer = '';
+        try { answer = (await readFile(answerPath, 'utf8')).slice(0, 200_000); }
+        catch { answer = ''; }
+        const hostOutcome = await runHostJudge(hostJudge, {
+          prompt: hostJudgePrompt(answer, item.rubric === undefined ? undefined : String(item.rubric)),
+          cwd: sandbox, timeoutMs: Math.max(1, Math.floor(timeoutSeconds)) * 1_000,
+          signal: executionControl.getStore()?.signal,
+        });
+        evidence.evaluator = hostOutcome.evaluator;
+        outcome = { exitCode: hostOutcome.exitCode, issue: hostOutcome.issue, stdout: hostOutcome.stdout, stderr: hostOutcome.stderr };
+      } else if (judgeCommand.length) {
+        outcome = await runJudge(
+          // The judge command is an evaluation asset, not part of the tested
+          // project, so it is resolved with the same placeholders as the other
+          // evaluator-owned paths. Without this, a suite can only reach a judge
+          // that was copied into the subject workspace.
+          judgeCommand,
+          sandbox,
+          Math.max(1, Math.floor(timeoutSeconds)),
+          judgeEnv,
+        );
+      } else {
+        outcome = { exitCode: null, issue: 'no judge command configured and no Host CLI available', stdout: '', stderr: '' };
+      }
       evidence.exit_code = outcome.exitCode;
       if (judgeGate !== undefined && judgeGate !== null) evidence.calibration = judgeGate.calibration;
       if (outcome.stderr !== '') evidence.judge_stderr_tail = outcome.stderr;

@@ -4,41 +4,18 @@ import { randomUUID } from "node:crypto";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { atomicPrivateJson, craftPaths, ensureLayout } from 'craft-common-store-local';
 
-export type ModelProtocol = "openai-compatible" | "anthropic";
+import type { ModelProtocol } from "craft-common-base/model-compat";
+import { normalizeModelConfigs, normalizeModelPricing, type CraftModelConfig, type ModelPricing } from "craft-common-settings/model-config";
+
+// The model entry and its price are shared with the Craft runtime; this module
+// keeps only the evaluator's settings document around them.
+export type { CraftModelConfig, ModelPricing, ModelProtocol };
+export { normalizeModelPricing };
 
 /** A context kind is mirrored to an Obsidian-style vault or any local directory. */
 export type ContextStorageMode = "off" | "mirror";
 export interface ContextStorageTarget { mode: ContextStorageMode; path: string | null; }
 export interface ContextStorageConfig { memory: ContextStorageTarget; knowledge: ContextStorageTarget; experience: ContextStorageTarget; }
-
-export interface ModelPricing {
-  version: string;
-  input_usd_per_million: number;
-  output_usd_per_million: number;
-  cached_input_usd_per_million?: number;
-}
-
-export function normalizeModelPricing(value: unknown): ModelPricing | undefined {
-  if (value === undefined) return undefined;
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("model pricing must be an object");
-  const raw = value as Record<string, unknown>;
-  if (typeof raw.version !== "string" || !raw.version.trim()) throw new Error("model pricing version is required");
-  const pricing: ModelPricing = { version: raw.version.trim(), input_usd_per_million: raw.input_usd_per_million as number, output_usd_per_million: raw.output_usd_per_million as number };
-  if (raw.cached_input_usd_per_million !== undefined) pricing.cached_input_usd_per_million = raw.cached_input_usd_per_million as number;
-  for (const [key, rate] of Object.entries(pricing)) if (key !== "version" && (typeof rate !== "number" || !Number.isFinite(rate) || rate < 0)) throw new Error("model pricing rates must be non-negative finite numbers");
-  return pricing;
-}
-
-export interface CraftModelConfig {
-  id: string;
-  name: string;
-  protocol: ModelProtocol;
-  baseUrl: string;
-  model: string;
-  apiKeyEnv: string;
-  supportsTools: boolean;
-  pricing?: ModelPricing;
-}
 
 export interface CraftSettings {
   schemaVersion: 1;
@@ -92,15 +69,6 @@ function text(value: unknown, name: string, fallback: string): string {
   return value.trim();
 }
 
-function httpUrl(value: unknown, name: string, fallback: string): string {
-  if (value === undefined) return fallback;
-  const raw = text(value, name, fallback);
-  let url: URL;
-  try { url = new URL(raw); }
-  catch { throw new Error(`${name} must be a valid HTTP(S) URL`); }
-  if (!["http:", "https:"].includes(url.protocol)) throw new Error(`${name} must be http or https`);
-  return raw.replace(/\/+$/u, "");
-}
 
 function optionalAbsolutePath(value: unknown, name: string): string | null {
   if (value === undefined || value === null || value === "") return null;
@@ -137,32 +105,6 @@ function normalizeContextStorage(value: unknown): ContextStorageConfig {
     next[kind] = { mode, path };
   }
   return next;
-}
-
-function normalizeModels(value: unknown): CraftModelConfig[] {
-  if (value === undefined || value === null) return [];
-  if (!Array.isArray(value)) throw new Error("models must be an array");
-  const seen = new Set<string>();
-  return value.map(function (item, index) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error(`models[${index}] must be an object`);
-    const entry = item as Record<string, unknown>;
-    const id = text(entry.id, `models[${index}].id`, `model-${index}`);
-    if (seen.has(id)) throw new Error(`Duplicate model id: ${id}`);
-    seen.add(id);
-    const protocol = text(entry.protocol, `models[${index}].protocol`, "openai-compatible");
-    if (protocol !== "openai-compatible" && protocol !== "anthropic") throw new Error(`models[${index}].protocol must be openai-compatible or anthropic`);
-    const supportsTools = entry.supportsTools === undefined ? true : Boolean(entry.supportsTools);
-    return {
-      id,
-      name: text(entry.name, `models[${index}].name`, id),
-      protocol: protocol as ModelProtocol,
-      baseUrl: httpUrl(entry.baseUrl, `models[${index}].baseUrl`, "https://api.openai.com/v1"),
-      model: text(entry.model, `models[${index}].model`, "gpt-4o-mini"),
-      apiKeyEnv: text(entry.apiKeyEnv, `models[${index}].apiKeyEnv`, "CRAFT_API_KEY"),
-      supportsTools,
-      ...(entry.pricing === undefined ? {} : { pricing: normalizeModelPricing(entry.pricing) }),
-    };
-  });
 }
 
 export function defaultSettings(paths = craftPaths()): CraftSettings {
@@ -232,7 +174,7 @@ export function normalizeSettings(value: unknown, paths = craftPaths()): CraftSe
       onboarding: { completedAt: onboardingCompletedAt, workspaceId: onboardingWorkspaceId, skippedAt: onboardingSkippedAt } },
     lastProvider,
     runtime: { maxSteps: number(runtime.maxSteps, "runtime.maxSteps", 32, 1, 10000), maxTokens: number(runtime.maxTokens, "runtime.maxTokens", 12000, 1, 100000000) },
-    models: normalizeModels(input.models),
+    models: normalizeModelConfigs(input.models),
     privacy: { telemetry: boolean(privacy.telemetry, "privacy.telemetry", false) }, updatedAt };
 }
 
