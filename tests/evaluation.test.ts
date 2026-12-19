@@ -2388,8 +2388,9 @@ test('server-mode cases start a service, drive it, and terminate it', async () =
     // probes, prints a verdict and exits.
     await fx.project(`import { writeFileSync, existsSync, readFileSync } from 'node:fs';
 if (process.env.EVAL_ROLE === 'service') {
-  writeFileSync('service.ready', 'up');
   writeFileSync('service.log', 'serving');
+  // Publish readiness only after all driver-visible state is available.
+  writeFileSync('service.ready', 'up');
   setInterval(() => {}, 10_000);
 } else {
   const deadline = Date.now() + 5000;

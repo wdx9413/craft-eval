@@ -5,17 +5,18 @@ import path from "node:path";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 
-const CAPABILITY_ROOT = "/Users/didi/Documents/work/my-craft/craft-capability";
-const CRAFT_CB = path.join(CAPABILITY_ROOT, "craft-codebase", "dist", "cli.js");
-const CRAFT_VERIFY = path.join(CAPABILITY_ROOT, "craft-super-code", "scripts", "craft-verify.mjs");
-const CRAFT_CTX = path.join(CAPABILITY_ROOT, "craft-context", "dist", "cli.js");
+const build = process.env.CRAFT_PLUGIN_BUILD;
+if (!build || !path.isAbsolute(build)) throw new Error('Set CRAFT_PLUGIN_BUILD to an absolute dist/plugins path');
+const CRAFT_CB = path.join(build, 'craft-codebase/bin/craft-cb.mjs');
+const CRAFT_VERIFY = path.join(build, 'craft-super-code/bin/craft-verify.mjs');
+const CRAFT_CTX = path.join(build, 'craft-context/bin/craft-ctx.mjs');
 
 function runNode(scriptPath: string, args: string[], cwd: string): { status: number; stdout: string; stderr: string } {
   const res = spawnSync(process.execPath, [scriptPath, ...args], {
     cwd,
     encoding: "utf8",
     timeout: 15_000,
-    env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" },
+    env: { PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_GLOBAL: '/dev/null' },
   });
   return { status: res.status ?? 1, stdout: res.stdout || "", stderr: res.stderr || "" };
 }

@@ -115,7 +115,8 @@
     "test:coverage:web-research": "node --experimental-strip-types scripts/ci/web-research-coverage.ts",
     "test:coverage:context-audit": "node --test --test-isolation=none --experimental-test-coverage --test-coverage-lines=100 --test-coverage-functions=100 --test-coverage-branches=100 --test-coverage-include=dist/src/context-audit.js dist/tests/context-audit.test.js",
     "test:coverage": "npm run test:build-suite && npm run test:coverage:context-audit && npm run test:coverage:web-research",
-    "test:e2e": "node --experimental-strip-types scripts/ci/check-e2e-tool.ts && node ../.tools/verify-craft-coverage.mjs",
+    "test:e2e": "node ../craft-eval/scripts/ci/plugin-matrix.mjs",
+    "test:e2e:legacy": "node --experimental-strip-types scripts/ci/check-e2e-tool.ts && node ../.tools/verify-craft-coverage.mjs",
     "prepack": "npm run clean && npm run build"
   },
   "license": "MIT",
