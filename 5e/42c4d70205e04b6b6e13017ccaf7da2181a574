@@ -1,0 +1,19 @@
+tests/evaluation.test.ts
+  s_cfea8ef3796e13::t_42f62749d5b58e 2392-2393
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612172125.163",
+  "base_commit_sha": "5e42c4d70205e04b6b6e13017ccaf7da2181a574",
+  "prompts": {},
+  "sessions": {
+    "s_cfea8ef3796e13": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28eb2-9a93-78a0-bd0c-fce86fe03059",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
