@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { comparePairedHosts } from '../src/paired-host.js';
+import { comparePairedHosts, readPairedRounds } from '../src/paired-host.js';
 
 const names = ['orientation', 'bug', 'handoff', 'log', 'contract', 'privacy', 'exception', 'delivery'];
 const rows = names.flatMap((name, index) => ['native', 'plugins'].map((mode) => {
@@ -192,4 +192,32 @@ test('observed execution coverage and full cost per successful task stay descrip
   }
   assert.throws(() => check(1, { tool_digest: 'broken' }), /Invalid execution/u);
   assert.throws(() => check(1, { calls: Number.MAX_SAFE_INTEGER }), /overflow/u);
+});
+
+
+test('alternating rounds include failed tasks, preserve pair differences and reject order bias', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rounds-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const manifest = path.join(dir, 'manifest');
+  const tasks = names.map((name, i) => ({ name,
+    task_digest: String(i).repeat(64),
+    model_digest: 'a'.repeat(64),
+    environment_digest: 'b'.repeat(64) }));
+  fs.writeFileSync(manifest, JSON.stringify(tasks));
+  const files = [0, 1, 2].map(i => {
+    const file = path.join(dir, String(i));
+    const samples = rows.map((row, j) => ({ ...row, ...tasks[Math.floor(j / 2)], ms: row.ms + i }));
+    fs.writeFileSync(file, encode(i % 2 ? samples.reverse() : samples));
+    return file;
+  });
+  const cli = path.join(import.meta.dirname, '../src/cli.js');
+  const check = spawnSync(process.execPath, [cli, 'paired-rounds', manifest, ...files], { encoding: 'utf8' });
+  assert.equal(check.status, 0, check.stderr);
+  assert.equal(JSON.parse(check.stdout).rounds.length, 3);
+  const result = await readPairedRounds(manifest, files);
+  assert.deepEqual(result.latencyMs.native, { mean: 26, median: 26, p95: 27 });
+  assert.deepEqual(result.latencyMs.delta, { mean: -4, median: -4, p95: -4 });
+  assert.equal(result.rounds[0]!.bothFailed.length, 1);
+  await assert.rejects(readPairedRounds(manifest, files.slice(1)), /round count/);
+  await assert.rejects(readPairedRounds(manifest, [files[0]!, files[2]!, files[1]!]), /alternating/u);
 });

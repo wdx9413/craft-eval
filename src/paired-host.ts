@@ -216,3 +216,43 @@ export async function readPairedHosts(file: string, manifest?: string) {
   const expected = manifest === undefined ? undefined : parseJson(await readBounded(manifest));
   return comparePairedHosts(await readBounded(file), expected);
 }
+
+function distribution(values: number[]) {
+  const sorted = values.sort((a, b) => a - b);
+  const n = sorted.length;
+  return {
+    mean: sorted.reduce((sum, ms) => sum + ms, 0) / n,
+    median: (sorted[Math.floor((n - 1) / 2)]! + sorted[Math.floor(n / 2)]!) / 2,
+    p95: sorted[Math.ceil(n * 0.95) - 1]!,
+  };
+}
+
+// Input order is the runner's declared execution order, never proof of execution.
+export async function readPairedRounds(manifest: string, files: string[]) {
+  if (files.length < 3 || files.length > 30) throw new Error('Invalid round count');
+  const roundTasks = parseJson(await readBounded(manifest));
+  const previous = new Map<string, string>();
+  const rounds = [];
+  const timings = [];
+  for (const file of files) {
+    const text = await readBounded(file);
+    const result = comparePairedHosts(text, roundTasks);
+    const seen = new Set<string>();
+    for (const line of text.trim().split(/\r?\n/u)) {
+      const row: Observation = parseJson(line);
+      if (seen.has(row.name)) continue;
+      if (previous.get(row.name) === row.mode) throw new Error('Expected alternating order');
+      previous.set(row.name, row.mode);
+      seen.add(row.name);
+    }
+    rounds.push(result);
+    for (const pair of [...result.bothPassed, ...result.notBothPassed]) timings.push(pair.metrics.ms);
+  }
+  return { rounds,
+    causal: false,
+    latencyMs: {
+      native: distribution(timings.map(t => t.native)),
+      plugins: distribution(timings.map(t => t.plugins)),
+      delta: distribution(timings.map(t => t.delta)),
+    } };
+}
