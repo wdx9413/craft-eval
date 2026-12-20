@@ -21,7 +21,7 @@ for (const name of ['craft-common', 'craft-capability']) {
 const names = ['codebase', 'context', 'datasec', 'slim', 'super-code', 'usage'];
 const hosts = ['claude', 'codex', 'antigravity'];
 const groups = [[], ...names.map((n) => [n]), ['context', 'super-code'], ['super-code', 'slim', 'datasec'],
-  ['context', 'codebase', 'usage'], names, [...names].reverse()];
+  ['context', 'codebase', 'usage'], names, [...names].reverse(), ...names.map((missing) => names.filter((name) => name !== missing))];
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'craft-matrix-'));
 const report = { version: release.version, node: process.version, model: null, runtime: 'local-replay', rows: [] };
 const pkg = (root, name) => path.join(root, `craft-${name}`);
