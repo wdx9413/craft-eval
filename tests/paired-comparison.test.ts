@@ -77,3 +77,52 @@ test('paired-host CLI returns descriptive data and keeps malformed input private
   fs.mkdirSync(file);
   assert.match(run().stderr, /regular/u);
 });
+
+test('manifest pins each custom task to one model, environment and fixture, including failures', (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'paired-custom-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const cli = path.join(import.meta.dirname, '../src/cli.js');
+  const files = [cli, 'paired-host', 'rows', 'manifest'];
+  const run = (...extra: string[]) => spawnSync(process.execPath, [...files, ...extra], { cwd, encoding: 'utf8' });
+  const write = (f: string, data: string | Buffer) => fs.writeFileSync(path.join(cwd, f), data);
+  const task = {
+    name: '订单回放',
+    task_digest: 'a'.repeat(64),
+    model_digest: 'b'.repeat(64),
+    environment_digest: 'c'.repeat(64),
+  };
+  const second = { ...task, name: '权限检查', task_digest: 'd'.repeat(64) };
+  const identities = [task, task, second, second];
+  const sample = rows.slice(0, 4).map((row, i) => ({ ...row, ...identities[i] }));
+  write('rows', encode(sample));
+  write('manifest', JSON.stringify([second, task]));
+  const response = run();
+  assert.equal(response.status, 0, response.stderr);
+  const report = JSON.parse(response.stdout);
+  assert.equal(report.identity, 'manifest-matched');
+  assert.equal(report.totals, null);
+  assert.deepEqual(report.allTotals.input, { native: 36, plugins: 40, delta: 4 });
+  assert.equal(report.notBothPassed[0].name, second.name);
+  assert.equal(report.notBothPassed[0].metrics.ms.plugins, 21);
+  assert.deepEqual(report.improved, [task.name]);
+  assert.deepEqual(report.regressed, [second.name]);
+  assert.equal(run('extra').status, 2);
+  write('manifest', 'private-text');
+  assert.match(run().stderr, /Invalid JSON/u);
+  write('manifest', Buffer.from([255]));
+  assert.match(run().stderr, /UTF-8/u);
+  for (const invalid of [null, [], [null], [task, task], [task, { ...task, name: 'another' }],
+    [{ ...task, name: ' ' }], [{ ...task, name: ' padded' }], [{ ...task, task_digest: 'bad' }], [{ ...task, environment_digest: 0 }]]) {
+    assert.throws(() => comparePairedHosts(encode(sample), invalid), /Invalid manifest/u);
+  }
+  for (const field of ['model_digest', 'environment_digest', 'task_digest']) {
+    const invalid = [{ ...sample[0], [field]: 'f'.repeat(64) }, ...sample.slice(1)];
+    assert.throws(() => comparePairedHosts(encode(invalid), [task, second]), /Identity mismatch/u);
+  }
+  assert.throws(() => comparePairedHosts(encode(sample.slice(1)), [task, second]), /Missing/u);
+  assert.throws(() => comparePairedHosts(encode(sample), [task]), /Invalid paired/u);
+  const legacy = comparePairedHosts(encode(rows));
+  assert.equal(legacy.identity, 'unchecked');
+  assert.equal(legacy.allTotals.ms.native, 200);
+  assert.equal(legacy.notBothPassed.length, 3);
+});

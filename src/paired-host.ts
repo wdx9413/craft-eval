@@ -1,10 +1,35 @@
+import { isUtf8 } from 'node:buffer';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 
 const limit = 1_000_000;
 const tasks = ['orientation', 'bug', 'handoff', 'log', 'contract', 'privacy', 'exception', 'delivery'];
 
-interface Observation {
+const fields = ['task_digest', 'model_digest', 'environment_digest'] as const;
+type Identity = Record<typeof fields[number], string>;
+
+function expectedTasks(manifest: unknown) {
+  const expected = new Map<string, Identity | null>();
+  if (manifest === undefined) {
+    for (const name of tasks) expected.set(name, null);
+    return expected;
+  }
+  if (!Array.isArray(manifest) || !manifest.length) throw new Error('Invalid manifest');
+  const validDigest = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
+  const seen = new Set<string>();
+  for (const task of manifest) {
+    const name = task?.name;
+    if (typeof name !== 'string' || !name.trim() || name.trim() !== name || expected.has(name)
+        || seen.has(task.task_digest) || !fields.every((key) => validDigest(task[key]))) {
+      throw new Error('Invalid manifest task');
+    }
+    expected.set(name, task);
+    seen.add(task.task_digest);
+  }
+  return expected;
+}
+
+interface Observation extends Partial<Identity> {
   name: string;
   mode: string;
   exit: number;
@@ -14,17 +39,22 @@ interface Observation {
   usage: { input_tokens: number; cached_input_tokens: number; output_tokens: number };
 }
 
-function parseObservation(line: string): Observation {
-  let row: Observation;
+function parseJson(line: string) {
   try {
-    row = JSON.parse(line);
+    return JSON.parse(line);
   } catch {
-    throw new Error('Invalid JSON in paired observations');
+    throw new Error('Invalid JSON in paired input');
   }
-  if (!tasks.includes(row?.name) || !['native', 'plugins'].includes(row.mode)
+}
+
+function parseObservation(line: string, expected: Map<string, Identity | null>): Observation {
+  const row: Observation = parseJson(line);
+  const identity = expected.get(row?.name);
+  if (identity === undefined || !['native', 'plugins'].includes(row.mode)
       || row.exit !== 0 || typeof row.ok !== 'boolean') {
     throw new Error('Invalid paired observation');
   }
+  if (identity && fields.some((key) => row[key] !== identity[key])) throw new Error('Identity mismatch');
   const usage = row.usage ?? {};
   const { input_tokens: input, cached_input_tokens: cached, output_tokens: output } = usage;
   const values = [input, cached, output, row.ms];
@@ -53,11 +83,12 @@ function metrics(pairs: Pair[]) {
   };
 }
 
-export function comparePairedHosts(text: string) {
+export function comparePairedHosts(text: string, manifest?: unknown) {
   if (Buffer.byteLength(text) > limit) throw new Error('Paired input exceeds 1000000 bytes');
+  const expected = expectedTasks(manifest);
   const rows = new Map<string, Observation>();
   for (const line of text.trim().split(/\r?\n/u)) {
-    const row = parseObservation(line);
+    const row = parseObservation(line, expected);
     const key = `${row.mode}:${row.name}`;
     if (rows.has(key)) throw new Error(`Duplicate observation: ${key}`);
     rows.set(key, row);
@@ -66,26 +97,32 @@ export function comparePairedHosts(text: string) {
   const regressed: string[] = [];
   const bothFailed: string[] = [];
   const passed: Pair[] = [];
-  for (const name of tasks) {
+  const all: Pair[] = [];
+  for (const name of expected.keys()) {
     const native = rows.get(`native:${name}`);
     const plugins = rows.get(`plugins:${name}`);
     if (!native || !plugins) throw new Error(`Missing observation: ${name}`);
+    all.push({ native, plugins });
     if (native.ok && plugins.ok) passed.push({ native, plugins });
     else if (plugins.ok) improved.push(name);
     else if (native.ok) regressed.push(name);
     else bothFailed.push(name);
   }
+  const describe = (pair: Pair) => ({ name: pair.native.name, metrics: metrics([pair]) });
   return {
+    identity: manifest === undefined ? 'unchecked' : 'manifest-matched',
+    allTotals: metrics(all),
+    notBothPassed: all.filter(({ native, plugins }) => !native.ok || !plugins.ok).map(describe),
     causal: false,
     improved,
     regressed,
     bothFailed,
-    bothPassed: passed.map((pair) => ({ name: pair.native.name, metrics: metrics([pair]) })),
+    bothPassed: passed.map(describe),
     totals: passed.length ? metrics(passed) : null,
   };
 }
 
-export async function readPairedHosts(file: string) {
+async function readBounded(file: string) {
   const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
   try {
     if (!(await handle.stat()).isFile()) throw new Error('Expected regular paired file');
@@ -97,8 +134,14 @@ export async function readPairedHosts(file: string) {
       size += bytesRead;
     }
     if (size > limit) throw new Error('Paired input exceeds 1000000 bytes');
-    return comparePairedHosts(data.toString('utf8', 0, size));
+    if (!isUtf8(data.subarray(0, size))) throw new Error('Invalid UTF-8 in paired input');
+    return data.toString('utf8', 0, size);
   } finally {
     await handle.close();
   }
+}
+
+export async function readPairedHosts(file: string, manifest?: string) {
+  const expected = manifest === undefined ? undefined : parseJson(await readBounded(manifest));
+  return comparePairedHosts(await readBounded(file), expected);
 }

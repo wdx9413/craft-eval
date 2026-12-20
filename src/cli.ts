@@ -124,7 +124,7 @@ commands:
   run <suite> <subject> <runtime> --workspace <dir> --output <dir> [--trials N] [--parallelism N] [--workspace-mode isolated|shared] [--fail-fast] [--workspace-source <dir>] [--keep-traces] [--max-output-bytes N] [--fail-on-failed]
   report <run_dir>
   rescore <run_dir> --workspace <dir> --output <dir>
-  paired-host <observations.jsonl>
+  paired-host <observations.jsonl> [manifest.json]
   compare <baseline> <candidate> [--require-gain]
   analyze <run_dir>
   report-html <run_dir> --output <file> [--comparison <comparison.json>] [--mutation <mutation-report.json>]
@@ -153,7 +153,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       result = { status: 'valid', suite_id: suite.suite_id, cases: suite.cases.length };
     } else if (command === 'paired-host') {
       requireArgs(positional, 1, USAGE);
-      result = await readPairedHosts(positional[0]!);
+      if (positional.length > 2) throw new Error('Expected observations and optional manifest');
+      result = await readPairedHosts(positional[0]!, positional[1]);
     } else if (command === 'context-audit') {
       requireArgs(positional, 2, USAGE);
       const [packPath, manifestPath] = positional;

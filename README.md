@@ -405,10 +405,30 @@ CI 不覆盖它，因此这些验证在此仓库内自动化守护。
 
 ## 同任务宿主对照
 
-构建后执行 `node dist/src/cli.js paired-host observations.jsonl`。读取最多 1,000,000 字节的 JSONL，每个任务各需一条 native 和 plugins，顺序不限。固定任务为 orientation、bug、handoff、log、contract、privacy、exception、delivery。重复、缺失、额外任务、非零退出码或非法计数会以退出码 2 拒绝整份输入。单行示例为
+构建后执行 `node dist/src/cli.js paired-host observations.jsonl`。读取最多 1,000,000 字节的 JSONL，每个任务各需一条 native 和 plugins，顺序不限。省略清单时 identity 为 unchecked，固定任务为 orientation、bug、handoff、log、contract、privacy、exception、delivery。重复、缺失、额外任务、非零退出码或非法计数会以退出码 2 拒绝整份输入。单行示例为
 
 ```json
 {"name":"bug","mode":"native","ok":true,"exit":0,"ms":520,"usage":{"input_tokens":100,"cached_input_tokens":80,"output_tokens":20},"human_interventions":1}
 ```
 
 improved 和 regressed 按同名任务比较 ok，双方失败的任务列入 bothFailed。bothPassed 与 totals 仅统计双方都通过的任务，delta 为 plugins 减 native。缓存输入已包含在输入中。没有共同通过的任务时 totals 为 null。人工介入次数为可选字段，任何参与比较的记录缺测时相应对照为 null。需自行保证模型、环境和任务判定标准可比。报告呈现观测差异，不认证来源，也不推断插件收益或因果关系。
+
+
+### 自定义项目任务
+
+运行前冻结任务清单，使用 `node dist/src/cli.js paired-host observations.jsonl manifest.json` 核对。清单和观测各限 1,000,000 字节，须为 UTF-8 普通文件。清单是非空 JSON 数组，任务名不得为空、重复或带首尾空白。同一任务摘要不可换名重复计数。每条观测除上面的字段外，还要写入实际运行时得到的三个摘要。下例只展示数据格式。
+
+```json
+[
+  {
+    "name": "订单回放",
+    "task_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "model_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "environment_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  }
+]
+```
+
+使用 SHA-256 的 64 位小写十六进制值。建议分别对固定序列化的任务输入与验收判据、模型标识与推理参数、仓库基线与宿主及工具环境计算摘要。把对照变量（插件开关）排除在环境摘要之外。每个任务的两条观测应独立记录实际摘要，任一缺失或与清单不同都会拒绝整份对照。identity 为 manifest-matched 只证明申报字段与清单一致，不能鉴定运行来源。
+
+allTotals 统计全部配对的输入、缓存、输出、耗时和人工介入，包含验收失败的任务。notBothPassed 展示至少一侧验收失败的逐任务消耗，结合 improved、regressed 和 bothFailed 可确定失败侧。totals 继续只统计共同通过任务。进程异常退出仍视为无效观测，不纳入汇总。
