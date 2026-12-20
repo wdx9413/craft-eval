@@ -63,7 +63,26 @@ export function compare({ manifest, arm, rounds }) {
     }
     return result;
   });
-  return { arm, selected, notSelected, rounds: reports, causal: false };
+  const aggregate = (side) => {
+    const sum = (project) => {
+      const total = reports.reduce((n, report) => n + project(report), 0);
+      expect(Number.isSafeInteger(total));
+      return total;
+    };
+    const tokens = sum(({ allTotals }) => allTotals.input[side] + allTotals.output[side]);
+    const ms = sum(({ allTotals }) => allTotals.ms[side]);
+    const passed = sum(({ perSuccess }) => perSuccess[side].successes);
+    return { tokens, ms, passed, tokensPerSuccess: passed ? tokens / passed : null };
+  };
+  const attempts = rounds.flat().filter((row) => row.mode === 'plugins').length;
+  const adoption = (attempts - notSelected) / attempts;
+  const summary = {
+    native: aggregate('native'),
+    plugins: aggregate('plugins'),
+    adoption,
+    allAttemptsUsedPlugins: notSelected === 0,
+  };
+  return { arm, selected, notSelected, rounds: reports, summary, causal: false };
 }
 
 if (import.meta.main) {

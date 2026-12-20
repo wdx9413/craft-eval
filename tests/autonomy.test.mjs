@@ -63,3 +63,25 @@ test('reordering a set of tools is not an independent observation', () => {
   swap.ms++;
   assert.equal(compare({ ...sample, arm: 'all', rounds }).selected.usage, 3);
 });
+
+test('report real free-choice runs without crediting an unused tool', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const data = await readFile('docs/paired-observations/free-choice.json', 'utf8');
+  const result = compare(JSON.parse(data));
+  assert.equal(result.summary.adoption, 0);
+  assert.equal(result.summary.native.tokens, 229994);
+  assert.equal(result.summary.plugins.tokens, 230992);
+  assert.equal(result.summary.native.passed, 6);
+  assert.equal(result.summary.plugins.passed, 6);
+  assert.equal(result.summary.plugins.ms, 83698);
+  assert.equal(result.summary.native.ms, 84916);
+  assert.equal(result.summary.allAttemptsUsedPlugins, false);
+});
+
+test('no denominator when no candidate passes', () => {
+  const rounds = sample.rounds.map((rows) => rows.map((row) => (row.mode === 'native' ? row :
+    { ...row, ok: false, independent_review: 'rejected', exit: 1 })));
+  const { summary } = compare({ ...sample, rounds });
+  assert.equal(summary.plugins.tokensPerSuccess, null);
+  assert.equal(summary.adoption, 2 / 3);
+});
