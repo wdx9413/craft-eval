@@ -218,6 +218,9 @@ test('alternating rounds include failed tasks, preserve pair differences and rej
   assert.deepEqual(result.latencyMs.native, { mean: 26, median: 26, p95: 27 });
   assert.deepEqual(result.latencyMs.delta, { mean: -4, median: -4, p95: -4 });
   assert.equal(result.rounds[0]!.bothFailed.length, 1);
+  assert.equal(result.duplicateRoundInputs, 0);
+  const repeated = await readPairedRounds(manifest, [files[0]!, files[1]!, files[0]!]);
+  assert.equal(repeated.duplicateRoundInputs, 1);
   await assert.rejects(readPairedRounds(manifest, files.slice(1)), /round count/);
   await assert.rejects(readPairedRounds(manifest, [files[0]!, files[2]!, files[1]!]), /alternating/u);
 });
@@ -286,4 +289,46 @@ test('public probes bind inputs and scoring without printing supplied answers', 
   }
   fs.writeFileSync(path.join(dir, 'tasks.tsv'), Array(120).fill('domain').join('\n'));
   assert.equal(run('reserved').status, 2);
+});
+
+test('independent review, rework, recurrence and unchanged bytes have separate denominators', () => {
+  const failed = { ...rows[0]!,
+    independent_review: 'not-entered',
+    recurrence: 'outside',
+    read_bytes: 20,
+    unchanged_reread_bytes: 5,
+    attempt: 1 };
+  const rejected = { ...failed,
+    independent_review: 'rejected',
+    recurrence: 'repeated',
+    attempt: 2 };
+  const passed = { ...rejected,
+    independent_review: 'passed',
+    recurrence: 'clean',
+    attempt: 3,
+    ok: true };
+  const rest = rows.slice(1).map(row => ({ ...row,
+    read_bytes: 0,
+    unchanged_reread_bytes: 0,
+    recurrence: 'outside',
+    independent_review: row.ok ? 'passed' : 'not-entered' }));
+  const report = comparePairedHosts(encode([failed, rejected, passed, ...rest])).followUp;
+  assert.deepEqual(report.native.firstAcceptance, { count: 6, total: 7, rate: 6 / 7 });
+  assert.deepEqual(report.native.rework, { count: 1, total: 7, rate: 1 / 7 });
+  assert.deepEqual(report.native.independentCompletion, { count: 0, total: 8, rate: 0 });
+  assert.equal(report.plugins.independentCompletion!.rate, 6 / 8);
+  assert.equal(report.native.recurrence!.rate, 1);
+  assert.equal(report.plugins.recurrence!.rate, null);
+  assert.deepEqual(report.native.unchangedReread, { count: 15, total: 60, rate: 0.25 });
+  assert.equal(report.plugins.unchangedReread!.rate, null);
+  assert.equal(comparePairedHosts(encode(rows)).followUp.native.rework, null);
+  const check = (data: object) => comparePairedHosts(encode([{ ...failed, ...data }, ...rest]));
+  assert.equal(check({ human_interventions: undefined }).followUp.native.independentCompletion, null);
+  for (const invalid of [{ independent_review: 'bad' }, { independent_review: 'passed' },
+    { recurrence: true }, { read_bytes: undefined }, { unchanged_reread_bytes: -1 },
+    { unchanged_reread_bytes: 21 }, { unchanged_reread_bytes: undefined }]) {
+    assert.throws(() => check(invalid), /Invalid/u);
+  }
+  assert.throws(() => comparePairedHosts(encode([{ ...failed, read_bytes: Number.MAX_SAFE_INTEGER },
+    rejected, passed, ...rest])), /overflow/u);
 });

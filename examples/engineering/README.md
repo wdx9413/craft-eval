@@ -24,3 +24,18 @@ allTotals 包含全部尝试，perSuccess 按最终通过任务数分摊。outco
 ## 联系方式默认策略的全量复测
 
 使用相同的只读批次协议和固定题目，日常组再次匹配 76/80，预留组首次匹配 37/40，共 113/120，无缺答。预留组内第 1、33、36 条未匹配。未修改参考答案。预留组已在本轮使用，后续独立盲测应另建未公开样本。这些文本题没有调用插件，DataSec 实际行为由 tests/datasec-defaults.test.ts 和 scripts/ci/plugin-matrix.mjs 另行检查。
+
+## 独立验收和长期效果
+
+paired-host 与 paired-rounds 每轮的 followUp 以任务为单位去重。下列可选字段按单次尝试提供。缺少任一尝试的相应证据时，该项为 null。分母为零时保留计数，比例为 null。
+
+|输入|解释|
+|---|---|
+|independent_review|not-entered 表示尚未进入独立验收，rejected 表示未通过，passed 表示已通过。不得以本地测试代填。通过或拒绝须与该次 ok 一致|
+|human_interventions|本次非必要干预次数。独立完成要求最终通过独立验收，且全过程没有非必要干预|
+|recurrence|outside 表示经验不适用，clean 表示适用且未复发，repeated 表示适用且复发。同一任务多次复发只计一次|
+|read_bytes、unchanged_reread_bytes|本次可完整归因的总读取与重复读取字节。两项一起填写，后者不得大于前者|
+
+firstAcceptance 从每个任务第一次进入独立验收开始计算。rework 的分子是验收后再次提交尝试的任务数，分母是进入验收的任务数。unchangedReread 汇总全部尝试后再除。指标取决于输入证据的真实性。duplicateRoundInputs 标记统一换行和首尾空白后相同的额外轮次，复用输入不应计为独立实测。
+
+只需验收部分宿主时，用 `node scripts/ci/plugin-matrix.mjs codex claude` 选择宿主。仍需指定绝对路径 CRAFT_PLUGIN_BUILD 和 CRAFT_MARKETPLACE。不传宿主名保留完整协议回放，未知名称会报错。

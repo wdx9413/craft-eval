@@ -19,7 +19,9 @@ for (const name of ['craft-common', 'craft-capability']) {
   assert.equal(recorded.snapshot, source.source_tree_digest);
 }
 const names = ['codebase', 'context', 'datasec', 'slim', 'super-code', 'usage'];
-const hosts = ['claude', 'codex', 'antigravity'];
+const selected = new Set(process.argv.slice(2));
+const hosts = ['claude', 'codex', 'antigravity'].filter(host => !selected.size || selected.has(host));
+assert.ok(!selected.size || selected.size === hosts.length, 'Unknown host selection');
 const groups = [[], ...names.map((n) => [n]), ['context', 'super-code'], ['super-code', 'slim', 'datasec'],
   ['context', 'codebase', 'usage'], names, [...names].reverse(), ...names.map((missing) => names.filter((name) => name !== missing))];
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'craft-matrix-'));

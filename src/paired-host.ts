@@ -37,6 +37,10 @@ interface Observation extends Partial<Identity> {
   mode: string;
   exit: number;
   attempt?: number;
+  independent_review?: 'not-entered' | 'rejected' | 'passed';
+  recurrence?: 'outside' | 'clean' | 'repeated';
+  read_bytes?: number;
+  unchanged_reread_bytes?: number;
   ok: boolean;
   ms: number;
   executed?: boolean;
@@ -61,6 +65,20 @@ function parseObservation(line: string, expected: Map<string, Identity | null>):
       || !Number.isSafeInteger(row.exit) || (row.exit !== 0 && row.ok)
       || typeof row.ok !== 'boolean') {
     throw new Error('Invalid paired observation');
+  }
+  if (row.independent_review !== undefined &&
+      (!['not-entered', 'rejected', 'passed'].includes(row.independent_review)
+        || (row.independent_review !== 'not-entered' && (row.independent_review === 'passed') !== row.ok))) {
+    throw new Error('Invalid independent review');
+  }
+  if (row.recurrence !== undefined && !['outside', 'clean', 'repeated'].includes(row.recurrence)) {
+    throw new Error('Invalid recurrence');
+  }
+  if (row.read_bytes !== undefined || row.unchanged_reread_bytes !== undefined) {
+    if (!Number.isSafeInteger(row.read_bytes) || !Number.isSafeInteger(row.unchanged_reread_bytes)
+        || row.unchanged_reread_bytes! < 0 || row.unchanged_reread_bytes! > row.read_bytes!) {
+      throw new Error('Invalid read measurements');
+    }
   }
   if (identity && fields.some((key) => row[key] !== identity[key])) throw new Error('Identity mismatch');
   if ((row.executed !== undefined && typeof row.executed !== 'boolean')
@@ -180,6 +198,42 @@ function outcomes(rows: Observation[]) {
   };
 }
 
+// Each task enters a denominator once, even when a failed attempt is retried.
+function followUp(rows: Observation[]) {
+  const reviewed = new Map<string, boolean>();
+  const reworked = new Set<string>();
+  const eligible = new Set<string>();
+  const repeated = new Set<string>();
+  const passed = new Set<string>();
+  const assisted = new Set<string>();
+  const names = new Set<string>();
+  let bytes = 0;
+  let reread = 0;
+  for (const row of rows) {
+    const { name, independent_review: review, recurrence } = row;
+    names.add(name);
+    if (row.human_interventions) assisted.add(name);
+    if (reviewed.has(name)) reworked.add(name);
+    if (review === 'passed') passed.add(name);
+    if (review && review !== 'not-entered' && !reviewed.has(name)) reviewed.set(name, row.ok);
+    if (recurrence === 'clean' || recurrence === 'repeated') eligible.add(name);
+    if (recurrence === 'repeated') repeated.add(name);
+    bytes += row.read_bytes ?? 0;
+    reread += row.unchanged_reread_bytes ?? 0;
+  }
+  if (!Number.isSafeInteger(bytes)) throw new Error('Read counter overflow');
+  const fraction = (count: number, total: number) => ({ count, total, rate: total ? count / total : null });
+  const reviewsKnown = rows.every(row => row.independent_review !== undefined);
+  return {
+    firstAcceptance: reviewsKnown ? fraction([...reviewed.values()].filter(Boolean).length, reviewed.size) : null,
+    rework: reviewsKnown ? fraction(reworked.size, reviewed.size) : null,
+    independentCompletion: reviewsKnown && rows.every(row => row.human_interventions !== undefined)
+      ? fraction([...passed].filter(name => !assisted.has(name)).length, names.size) : null,
+    recurrence: rows.every(row => row.recurrence !== undefined) ? fraction(repeated.size, eligible.size) : null,
+    unchangedReread: rows.every(row => row.read_bytes !== undefined) ? fraction(reread, bytes) : null,
+  };
+}
+
 export function comparePairedHosts(text: string, manifest?: unknown) {
   if (Buffer.byteLength(text) > limit) throw new Error('Paired input exceeds 1000000 bytes');
   const expected = expectedTasks(manifest);
@@ -227,6 +281,10 @@ export function comparePairedHosts(text: string, manifest?: unknown) {
   return {
     identity: manifest === undefined ? 'unchecked' : 'manifest-matched',
     allTotals,
+    followUp: {
+      native: followUp(attempts.filter(row => row.mode === 'native')),
+      plugins: followUp(attempts.filter(row => row.mode === 'plugins')),
+    },
     outcomes: {
       native: outcomes(attempts.filter(row => row.mode === 'native')),
       plugins: outcomes(attempts.filter(row => row.mode === 'plugins')),
@@ -284,10 +342,13 @@ export async function readPairedRounds(manifest: string, files: string[]) {
   const roundTasks = parseJson(await readBounded(manifest));
   const previous = new Map<string, string>();
   const rounds = [];
+  const inputs = new Set<string>();
   const timings = [];
   for (const file of files) {
     const text = await readBounded(file);
     const result = comparePairedHosts(text, roundTasks);
+    const fingerprint = createHash('sha256').update(text.trim().replaceAll('\r\n', '\n')).digest('hex');
+    inputs.add(fingerprint);
     const seen = new Set<string>();
     for (const line of text.trim().split(/\r?\n/u)) {
       const row: Observation = parseJson(line);
@@ -300,6 +361,7 @@ export async function readPairedRounds(manifest: string, files: string[]) {
     for (const pair of [...result.bothPassed, ...result.notBothPassed]) timings.push(pair.metrics.ms);
   }
   return { rounds,
+    duplicateRoundInputs: rounds.length - inputs.size,
     causal: false,
     latencyMs: {
       native: distribution(timings.map(t => t.native)),
