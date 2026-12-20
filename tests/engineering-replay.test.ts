@@ -99,3 +99,93 @@ test('independent recovery receipts activate a trial and the audit omits private
   writeFileSync(join(root, 'report.json'), report);
   assert.equal(invoke('datasec', 'hook', 'flow', 'report', '--file', 'report.json').decision, 'clear');
 });
+
+test('packaged delivery plans tests and observes actual Slim rereads without granting verification', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'planning-'));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root });
+  git('init', '-q', '-b', 'feature');
+  git('-c', 'user.name=fixture', '-c', 'user.email=test-local', 'commit', '-qm', 'base', '--allow-empty');
+  const env = { PATH: process.env.PATH, HOME: root, SC_TASK_ID: 'planning', CRAFT_TRACE_DIR: join(root, '.craft/trace') };
+  const invoke = (plugin: string, tool: string, args: string[], input = '') => {
+    const file = join(process.env.CRAFT_PLUGIN_BUILD!, 'craft-' + plugin, 'bin', tool + '.mjs');
+    return execFileSync(process.execPath, [file, ...args], { cwd: root, input, encoding: 'utf8', timeout: 10000, env });
+  };
+  const delivery = () => JSON.parse(invoke('super-code', 'craft-delivery', ['run', '--json']));
+  const plan = invoke('super-code', 'craft-classify', ['--gate', 'plan', '--mode', 'manual', '--approve-plan',
+    '--task-id', 'planning', '--files', 'pricing.ts,receipt.test.ts', '--acceptance', 'receipt', '--json']);
+  assert.equal(JSON.parse(plan).action, 'IMPLEMENT');
+  writeFileSync(join(root, 'pricing.ts'), 'export function computeTax() { return 1; }');
+  writeFileSync(join(root, 'receipt.test.ts'), 'computeTax(); throw Error("must not run");');
+  const first = delivery();
+  assert.equal(first.action, 'map');
+  assert.deepEqual(first.impact.candidates, ['receipt.test.ts']);
+  const slim = (args: string[], input = '') => invoke('slim', 'craft-slim', args, input);
+  const log = JSON.parse(slim(['--json'], 'ready for retry\n'.repeat(800)));
+  for (const range of ['1:4', '20:22']) {
+    assert.match(slim(['--expand', log.rawPath, '--lines', range]), /ready for retry/u);
+  }
+  const costs = JSON.parse(invoke('usage', 'craft-usage', ['trace', '--plugin', 'craft-slim', '--json']));
+  const next = delivery();
+  assert.equal(next.action, 'map');
+  assert.equal(next.stop, 'no_progress');
+  assert.equal(next.optimization.expansions, 2);
+  assert.deepEqual(next.optimization, costs.tasks[0].optimization);
+  assert.equal(next.collaboration.task_hash, costs.tasks[0].task_hash);
+  assert.equal(next.collaboration.signals.verification.source, 'unknown');
+});
+
+test('normal recall reconciles a repair, records one independent adoption and blocks stale source use', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'auto-learning-'));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  const dir = join(process.env.CRAFT_PLUGIN_BUILD!, 'craft-context/bin');
+  const env = { HOME: root, PATH: process.env.PATH, SC_TASK_ID: 'repair' };
+  const ctx = (...args: string[]) => JSON.parse(execFileSync(process.execPath, [join(dir, 'craft-ctx.mjs'), ...args, '--json'],
+    { cwd: root, env, timeout: 10000, encoding: 'utf8' }));
+  const recall = () => execFileSync(process.execPath, [join(dir, 'craft-ctx-hook.mjs'), 'codex'], {
+    cwd: root,
+    env,
+    timeout: 10000,
+    encoding: 'utf8',
+    input: JSON.stringify({ cwd: root, prompt: '回归验证' }),
+  });
+  const tmp = join(root, '.craft/tmp');
+  const receipt = (ctxUseId?: string) => {
+    const taskId = env.SC_TASK_ID;
+    const at = new Date().toISOString();
+    const task = join(tmp, 'tasks', taskId);
+    mkdirSync(task, { recursive: true });
+    writeFileSync(join(task, 'verify-last.json'), JSON.stringify({ taskId,
+      at,
+      ctxUseId,
+      recoveredFromFailure: !ctxUseId,
+      ok: true,
+      status: 'pass',
+      antiGaming: true,
+      mutatedDuringRun: false,
+      diffHash: 'fixture-' + taskId,
+      testCommands: ['node --test'] }));
+    return at;
+  };
+  const at = receipt();
+  writeFileSync(join(tmp, 'ctx-drafts.jsonl'), JSON.stringify({
+    taskId: 'repair', at, headline: 'private-probe', command: 'node --test',
+  }));
+  assert.doesNotMatch(recall(), /private-probe/u);
+  assert.equal(ctx('reconcile', '--task', 'repair').capture, 'unchanged');
+  const trial = ctx('search', '回归验证').items[0].entry;
+  assert.equal(trial.trustState, 'trial');
+  env.SC_TASK_ID = 'adoption';
+  receipt(ctx('use', '--task', 'adoption', '--id', trial.id, '--action', 'check').useId);
+  recall();
+  recall();
+  assert.equal(ctx('show', trial.id).entry.hitCount, 1);
+  assert.equal(ctx('show', trial.id).entry.trustState, 'active');
+  writeFileSync(join(root, 'rule.ts'), 'export const amount = 1;');
+  ctx('upsert', '--member', 'knowledge', '--kind', 'rule', '--summary', 'limit-check', '--conclusion',
+    'amount limit', '--boundary', 'test', '--verify', 'local', '--verified', '--path', 'rule.ts');
+  assert.equal(ctx('reconcile', '--task', 'adoption').direct, 0);
+  writeFileSync(join(root, 'rule.ts'), 'export const amount = 2;');
+  assert.equal(ctx('reconcile', '--task', 'adoption').direct, 1);
+});
