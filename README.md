@@ -402,3 +402,13 @@ suite：每套 `runner.mjs` 从冻结输入面板**计算**领域指标，`grade
 100% 行/函数/分支覆盖率门禁）、procedure suite 与三套领域 suite 的
 `validate`/`audit`/`run`，以及 `run-all.mjs`。这是独立仓库，主 `craft` 仓库的
 CI 不覆盖它，因此这些验证在此仓库内自动化守护。
+
+## 同任务宿主对照
+
+构建后执行 `node dist/src/cli.js paired-host observations.jsonl`。读取最多 1,000,000 字节的 JSONL，每个任务各需一条 native 和 plugins，顺序不限。固定任务为 orientation、bug、handoff、log、contract、privacy、exception、delivery。重复、缺失、额外任务、非零退出码或非法计数会以退出码 2 拒绝整份输入。单行示例为
+
+```json
+{"name":"bug","mode":"native","ok":true,"exit":0,"ms":520,"usage":{"input_tokens":100,"cached_input_tokens":80,"output_tokens":20},"human_interventions":1}
+```
+
+improved 和 regressed 按同名任务比较 ok，双方失败的任务列入 bothFailed。bothPassed 与 totals 仅统计双方都通过的任务，delta 为 plugins 减 native。缓存输入已包含在输入中。没有共同通过的任务时 totals 为 null。人工介入次数为可选字段，任何参与比较的记录缺测时相应对照为 null。需自行保证模型、环境和任务判定标准可比。报告呈现观测差异，不认证来源，也不推断插件收益或因果关系。
