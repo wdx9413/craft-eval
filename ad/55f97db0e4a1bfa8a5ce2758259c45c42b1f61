@@ -1,0 +1,21 @@
+scripts/autonomy.mjs
+  s_36798fe2e13ccc::t_fb106e533f5473 66-82,85
+tests/autonomy.test.mjs
+  s_36798fe2e13ccc::t_a37484a99e5c66 81-87
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612172125.163",
+  "base_commit_sha": "ad55f97db0e4a1bfa8a5ce2758259c45c42b1f61",
+  "prompts": {},
+  "sessions": {
+    "s_36798fe2e13ccc": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29383-16ce-7180-a123-d5fc7149ec4b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
