@@ -9,3 +9,9 @@ __pycache__/
 .coverage
 .scratch/
 *.tgz
+
+# Private development task evidence
+/.craft/tmp/
+
+# Local automation checkpoints
+/.super-code/loop/
