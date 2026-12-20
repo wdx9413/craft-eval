@@ -49,3 +49,11 @@ firstAcceptance 从每个任务第一次进入独立验收开始计算。rework 
 在仓库根目录执行 `node examples/engineering/check-exports.mjs < answer.json`。检查器在临时目录中写入包清单，用 Node 的 ESM 和 CommonJS 解析器分别检查两个公开入口和三个私有子路径。仅解析，不加载提交的模块。全部通过退出 0。无效 JSON 或检查器异常时没有有效的检查结果，不能算作通过。十项检查仅覆盖这份公开小项目的指定路径，不代表穷举所有包子路径。
 
 设置 CRAFT_PLUGIN_BUILD 为打包插件的绝对路径后，执行 `node --test tests/slim-feedback.test.ts` 对照三轮长日志读取。报告包含初始摘要、展开字符与调用数量。展开减少时仍须核对总量和证据完整性。
+
+## 自主选择工具的配对评测
+
+运行 `node scripts/autonomy.mjs < input.json`。输入包含 manifest、arm 和 rounds。沿用 paired-rounds 的清单和每次尝试字段，rounds 为 3 至 30 轮观察数组。每题各轮交替先后顺序。以 native 为对照，候选 arm 可选 all、only-角色、without-角色、replace-角色或 consecutive。角色为 super-code、codebase、context、slim、usage、datasec。替换项为 external-角色。连续实验至少包含两个不同任务。
+
+给宿主相同需求和隔离仓库，允许自行选择工具。每次记录 selection 为 free、chosen 为实际采用的插件角色去重数组、executed 表示是否使用候选插件、calls 为全部命令数。原生组和未使用插件时 chosen 为空且 executed 为 false。使用插件时 tool_digest 填本轮采用组合的构建摘要。须记录 human_interventions 和独立验收 independent_review（passed 或 rejected）。未选用也计入成本，selected 按尝试统计。paired-host 的 execution 字段此处仅指候选插件的使用，原生组不会据此获得执行覆盖率。
+
+该命令核对输入记录，不负责安装、启动付费模型或鉴定验收人的身份。无法单凭自报字段证明宿主自主选用、连续会话或收益因果关系。测试数据为合成样本。
