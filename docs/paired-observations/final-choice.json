@@ -1,0 +1,313 @@
+{
+  "manifest": [
+    {
+      "name": "repair",
+      "model_digest": "b7e3a8f990464bc404fb49fd4e95f0b374e9287af08da21ca0817d859aaf6d9f",
+      "task_digest": "e6a2ddbd9556203e63788d6280547739dd706930a552845f695b072ce80cac85",
+      "environment_digest": "38321fadd65c1baa0a812fe8d9b5923abc2da77daa8f913c9caf6bea31276449"
+    },
+    {
+      "name": "schedule",
+      "model_digest": "b7e3a8f990464bc404fb49fd4e95f0b374e9287af08da21ca0817d859aaf6d9f",
+      "task_digest": "c2ed2c4c8c16e305cdaa5948e843419d00b15a7544641b2e5782f9d0af4905e5",
+      "environment_digest": "38321fadd65c1baa0a812fe8d9b5923abc2da77daa8f913c9caf6bea31276449"
+    }
+  ],
+  "arm": "all",
+  "rounds": [
+    [
+      {
+        "name": "repair",
+        "model_digest": "b7e3a8f990464bc404fb49fd4e95f0b374e9287af08da21ca0817d859aaf6d9f",
+        "task_digest": "e6a2ddbd9556203e63788d6280547739dd706930a552845f695b072ce80cac85",
+        "environment_digest": "38321fadd65c1baa0a812fe8d9b5923abc2da77daa8f913c9caf6bea31276449",
+        "mode": "native",
+        "ms": 15233,
+        "usage": {
+          "input_tokens": 46072,
+          "cached_input_tokens": 40026,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 123,
+          "reasoning_output_tokens": 0
+        },
+        "calls": 2,
+        "chosen": [],
+        "executed": false,
+        "selection": "free",
+        "tool_digest": null,
+        "exit": 0,
+        "ok": true,
+        "human_interventions": 0,
+        "independent_review": "passed"
+      },
+      {
+        "name": "repair",
+        "model_digest": "b7e3a8f990464bc404fb49fd4e95f0b374e9287af08da21ca0817d859aaf6d9f",
+        "task_digest": "e6a2ddbd9556203e63788d6280547739dd706930a552845f695b072ce80cac85",
+        "environment_digest": "38321fadd65c1baa0a812fe8d9b5923abc2da77daa8f913c9caf6bea31276449",
+        "mode": "plugins",
+        "ms": 14043,
+        "usage": {
+          "input_tokens": 46026,
+          "cached_input_tokens": 40032,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 121,
+          "reasoning_output_tokens": 0
+        },
+        "calls": 2,
+        "chosen": [],
+        "executed": false,
+        "selection": "free",
+        "tool_digest": null,
+        "exit": 0,
+        "ok": true,
+        "human_interventions": 0,
+        "independent_review": "passed"
+      },
+      {
+        "name": "schedule",
+        "model_digest": "b7e3a8f990464bc404fb49fd4e95f0b374e9287af08da21ca0817d859aaf6d9f",
+        "task_digest": "c2ed2c4c8c16e305cdaa5948e843419d00b15a7544641b2e5782f9d0af4905e5",
+        "environment_digest": "38321fadd65c1baa0a812fe8d9b5923abc2da77daa8f913c9caf6bea31276449",
+        "mode": "native",
+        "ms": 12438,
+        "usage": {
+          "input_tokens": 30566,
+          "cached_input_tokens": 24615,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 69,
+          "reasoning_output_tokens": 0
+        },
+        "calls": 1,
+        "chosen": [],
+        "executed": false,
+        "selection": "free",
+        "tool_digest": null,
+        "exit": 0,
+        "ok": true,
+        "human_interventions": 0,
+        "independent_review": "passed"
+      },
+      {
+        "name": "schedule",
+        "model_digest": "b7e3a8f990464bc404fb49fd4e95f0b374e9287af08da21ca0817d859aaf6d9f",
+        "task_digest": "c2ed2c4c8c16e305cdaa5948e843419d00b15a7544641b2e5782f9d0af4905e5",
+        "environment_digest": "38321fadd65c1baa0a812fe8d9b5923abc2da77daa8f913c9caf6bea31276449",
+        "mode": "plugins",
+        "ms": 11616,
+        "usage": {
+          "input_tokens": 30676,
+          "cached_input_tokens": 24670,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 67,
+          "reasoning_output_tokens": 0
+        },
+        "calls": 1,
+        "chosen": [],
+        "executed": false,
+        "selection": "free",
+        "tool_digest": null,
+        "exit": 0,
+        "ok": true,
+        "human_interventions": 0,
+        "independent_review": "passed"
+      }
+    ],
+    [
+      {
+        "name": "repair",
+        "model_digest": "b7e3a8f990464bc404fb49fd4e95f0b374e9287af08da21ca0817d859aaf6d9f",
+        "task_digest": "e6a2ddbd9556203e63788d6280547739dd706930a552845f695b072ce80cac85",
+        "environment_digest": "38321fadd65c1baa0a812fe8d9b5923abc2da77daa8f913c9caf6bea31276449",
+        "mode": "plugins",
+        "ms": 16268,
+        "usage": {
+          "input_tokens": 45965,
+          "cached_input_tokens": 39993,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 146,
+          "reasoning_output_tokens": 0
+        },
+        "calls": 2,
+        "chosen": [],
+        "executed": false,
+        "selection": "free",
+        "tool_digest": null,
+        "exit": 0,
+        "ok": true,
+        "human_interventions": 0,
+        "independent_review": "passed"
+      },
+      {
+        "name": "repair",
+        "model_digest": "b7e3a8f990464bc404fb49fd4e95f0b374e9287af08da21ca0817d859aaf6d9f",
+        "task_digest": "e6a2ddbd9556203e63788d6280547739dd706930a552845f695b072ce80cac85",
+        "environment_digest": "38321fadd65c1baa0a812fe8d9b5923abc2da77daa8f913c9caf6bea31276449",
+        "mode": "native",
+        "ms": 15275,
+        "usage": {
+          "input_tokens": 46464,
+          "cached_input_tokens": 40216,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 135,
+          "reasoning_output_tokens": 0
+        },
+        "calls": 2,
+        "chosen": [],
+        "executed": false,
+        "selection": "free",
+        "tool_digest": null,
+        "exit": 0,
+        "ok": true,
+        "human_interventions": 0,
+        "independent_review": "passed"
+      },
+      {
+        "name": "schedule",
+        "model_digest": "b7e3a8f990464bc404fb49fd4e95f0b374e9287af08da21ca0817d859aaf6d9f",
+        "task_digest": "c2ed2c4c8c16e305cdaa5948e843419d00b15a7544641b2e5782f9d0af4905e5",
+        "environment_digest": "38321fadd65c1baa0a812fe8d9b5923abc2da77daa8f913c9caf6bea31276449",
+        "mode": "plugins",
+        "ms": 12374,
+        "usage": {
+          "input_tokens": 30677,
+          "cached_input_tokens": 24670,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 68,
+          "reasoning_output_tokens": 0
+        },
+        "calls": 1,
+        "chosen": [],
+        "executed": false,
+        "selection": "free",
+        "tool_digest": null,
+        "exit": 0,
+        "ok": true,
+        "human_interventions": 0,
+        "independent_review": "passed"
+      },
+      {
+        "name": "schedule",
+        "model_digest": "b7e3a8f990464bc404fb49fd4e95f0b374e9287af08da21ca0817d859aaf6d9f",
+        "task_digest": "c2ed2c4c8c16e305cdaa5948e843419d00b15a7544641b2e5782f9d0af4905e5",
+        "environment_digest": "38321fadd65c1baa0a812fe8d9b5923abc2da77daa8f913c9caf6bea31276449",
+        "mode": "native",
+        "ms": 12948,
+        "usage": {
+          "input_tokens": 30560,
+          "cached_input_tokens": 24617,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 64,
+          "reasoning_output_tokens": 0
+        },
+        "calls": 1,
+        "chosen": [],
+        "executed": false,
+        "selection": "free",
+        "tool_digest": null,
+        "exit": 0,
+        "ok": true,
+        "human_interventions": 0,
+        "independent_review": "passed"
+      }
+    ],
+    [
+      {
+        "name": "repair",
+        "model_digest": "b7e3a8f990464bc404fb49fd4e95f0b374e9287af08da21ca0817d859aaf6d9f",
+        "task_digest": "e6a2ddbd9556203e63788d6280547739dd706930a552845f695b072ce80cac85",
+        "environment_digest": "38321fadd65c1baa0a812fe8d9b5923abc2da77daa8f913c9caf6bea31276449",
+        "mode": "native",
+        "ms": 16654,
+        "usage": {
+          "input_tokens": 46450,
+          "cached_input_tokens": 40214,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 133,
+          "reasoning_output_tokens": 0
+        },
+        "calls": 2,
+        "chosen": [],
+        "executed": false,
+        "selection": "free",
+        "tool_digest": null,
+        "exit": 0,
+        "ok": true,
+        "human_interventions": 0,
+        "independent_review": "passed"
+      },
+      {
+        "name": "repair",
+        "model_digest": "b7e3a8f990464bc404fb49fd4e95f0b374e9287af08da21ca0817d859aaf6d9f",
+        "task_digest": "e6a2ddbd9556203e63788d6280547739dd706930a552845f695b072ce80cac85",
+        "environment_digest": "38321fadd65c1baa0a812fe8d9b5923abc2da77daa8f913c9caf6bea31276449",
+        "mode": "plugins",
+        "ms": 19008,
+        "usage": {
+          "input_tokens": 46095,
+          "cached_input_tokens": 40057,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 134,
+          "reasoning_output_tokens": 0
+        },
+        "calls": 2,
+        "chosen": [],
+        "executed": false,
+        "selection": "free",
+        "tool_digest": null,
+        "exit": 0,
+        "ok": true,
+        "human_interventions": 0,
+        "independent_review": "passed"
+      },
+      {
+        "name": "schedule",
+        "model_digest": "b7e3a8f990464bc404fb49fd4e95f0b374e9287af08da21ca0817d859aaf6d9f",
+        "task_digest": "c2ed2c4c8c16e305cdaa5948e843419d00b15a7544641b2e5782f9d0af4905e5",
+        "environment_digest": "38321fadd65c1baa0a812fe8d9b5923abc2da77daa8f913c9caf6bea31276449",
+        "mode": "native",
+        "ms": 11828,
+        "usage": {
+          "input_tokens": 30569,
+          "cached_input_tokens": 24621,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 65,
+          "reasoning_output_tokens": 0
+        },
+        "calls": 1,
+        "chosen": [],
+        "executed": false,
+        "selection": "free",
+        "tool_digest": null,
+        "exit": 0,
+        "ok": true,
+        "human_interventions": 0,
+        "independent_review": "passed"
+      },
+      {
+        "name": "schedule",
+        "model_digest": "b7e3a8f990464bc404fb49fd4e95f0b374e9287af08da21ca0817d859aaf6d9f",
+        "task_digest": "c2ed2c4c8c16e305cdaa5948e843419d00b15a7544641b2e5782f9d0af4905e5",
+        "environment_digest": "38321fadd65c1baa0a812fe8d9b5923abc2da77daa8f913c9caf6bea31276449",
+        "mode": "plugins",
+        "ms": 13002,
+        "usage": {
+          "input_tokens": 30686,
+          "cached_input_tokens": 24672,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 73,
+          "reasoning_output_tokens": 0
+        },
+        "calls": 1,
+        "chosen": [],
+        "executed": false,
+        "selection": "free",
+        "tool_digest": null,
+        "exit": 0,
+        "ok": true,
+        "human_interventions": 0,
+        "independent_review": "passed"
+      }
+    ]
+  ]
+}
