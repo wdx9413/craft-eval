@@ -35,6 +35,9 @@ interface Observation extends Partial<Identity> {
   exit: number;
   ok: boolean;
   ms: number;
+  executed?: boolean;
+  calls?: number;
+  tool_digest?: string | null;
   human_interventions?: number;
   usage: { input_tokens: number; cached_input_tokens: number; output_tokens: number };
 }
@@ -55,6 +58,11 @@ function parseObservation(line: string, expected: Map<string, Identity | null>):
     throw new Error('Invalid paired observation');
   }
   if (identity && fields.some((key) => row[key] !== identity[key])) throw new Error('Identity mismatch');
+  if ((row.executed !== undefined && typeof row.executed !== 'boolean')
+      || (row.calls !== undefined && (!Number.isSafeInteger(row.calls) || row.calls < 0))
+      || (row.executed && row.calls === 0)
+      || (row.tool_digest != null && (row.mode !== 'plugins' || typeof row.tool_digest !== 'string'
+        || !/^[a-f0-9]{64}$/u.test(row.tool_digest)))) throw new Error('Invalid execution evidence');
   const usage = row.usage ?? {};
   const { input_tokens: input, cached_input_tokens: cached, output_tokens: output } = usage;
   const values = [input, cached, output, row.ms];
@@ -83,6 +91,49 @@ function metrics(pairs: Pair[]) {
   };
 }
 
+function summarizeSide(pairs: Pair[], side: keyof Pair, totals: ReturnType<typeof metrics>) {
+  const rows = pairs.map((pair) => pair[side]);
+  const missing: string[] = [];
+  const notExecuted: string[] = [];
+  let executed = 0;
+  for (const row of rows) {
+    if (row.executed === undefined || row.calls === undefined
+      || (row.executed && side === 'plugins' && !row.tool_digest)) missing.push(row.name);
+    else if (row.executed) executed++;
+    else notExecuted.push(row.name);
+  }
+  const calls = rows.every((row) => row.calls !== undefined)
+    ? rows.reduce((sum, row) => sum + row.calls!, 0) : null;
+  const tokens = totals.input[side] + totals.output[side];
+  if (!Number.isSafeInteger(tokens) || (calls !== null && !Number.isSafeInteger(calls))) {
+    throw new Error('Counter overflow');
+  }
+  const successes = rows.filter((row) => row.ok).length;
+  const perPass = (value: number) => (successes ? value / successes : null);
+  const interventions = rows.every((row) => row.human_interventions !== undefined)
+    ? rows.reduce((sum, row) => sum + row.human_interventions!, 0) : null;
+  if (interventions !== null && !Number.isSafeInteger(interventions)) throw new Error('Counter overflow');
+  return {
+    execution: {
+      tasks: rows.length,
+      executed,
+      calls,
+      missing,
+      notExecuted,
+      coverage: missing.length ? null : executed / rows.length,
+    },
+    perSuccess: {
+      successes,
+      tokens: perPass(tokens),
+      input: perPass(totals.input[side]),
+      cached: perPass(totals.cached[side]),
+      output: perPass(totals.output[side]),
+      ms: perPass(totals.ms[side]),
+      humanInterventions: interventions === null ? null : perPass(interventions),
+    },
+  };
+}
+
 export function comparePairedHosts(text: string, manifest?: unknown) {
   if (Buffer.byteLength(text) > limit) throw new Error('Paired input exceeds 1000000 bytes');
   const expected = expectedTasks(manifest);
@@ -108,11 +159,31 @@ export function comparePairedHosts(text: string, manifest?: unknown) {
     else if (native.ok) regressed.push(name);
     else bothFailed.push(name);
   }
+  const allTotals = metrics(all);
+  const native = summarizeSide(all, 'native', allTotals);
+  const plugins = summarizeSide(all, 'plugins', allTotals);
+  const baseline = native.perSuccess;
+  const candidate = plugins.perSuccess;
+  let quality = 'unchanged';
+  if (improved.length) quality = 'improved';
+  if (regressed.length) quality = improved.length ? 'mixed' : 'regressed';
+  const limitations: string[] = [];
+  if (manifest === undefined) limitations.push('identity-unchecked');
+  if (native.execution.coverage !== 1 || plugins.execution.coverage !== 1) limitations.push('execution-incomplete');
+  if (quality === 'mixed') limitations.push('mixed-quality');
+  if (!baseline.successes || !candidate.successes) limitations.push('no-success-denominator');
+  if (!allTotals.humanInterventions) limitations.push('missing-interventions');
+  const qualityAndCostImproved = limitations.length ? null : quality === 'improved'
+    && candidate.tokens! < baseline.tokens!
+    && candidate.humanInterventions! <= baseline.humanInterventions!;
   const describe = (pair: Pair) => ({ name: pair.native.name, metrics: metrics([pair]) });
   return {
     identity: manifest === undefined ? 'unchecked' : 'manifest-matched',
-    allTotals: metrics(all),
-    notBothPassed: all.filter(({ native, plugins }) => !native.ok || !plugins.ok).map(describe),
+    allTotals,
+    execution: { native: native.execution, plugins: plugins.execution },
+    perSuccess: { native: baseline, plugins: candidate },
+    assessment: { quality, qualityAndCostImproved, limitations },
+    notBothPassed: all.filter((pair) => !pair.native.ok || !pair.plugins.ok).map(describe),
     causal: false,
     improved,
     regressed,

@@ -126,3 +126,70 @@ test('manifest pins each custom task to one model, environment and fixture, incl
   assert.equal(legacy.allTotals.ms.native, 200);
   assert.equal(legacy.notBothPassed.length, 3);
 });
+
+test('observed execution coverage and full cost per successful task stay descriptive', () => {
+  const manifest = ['a', 'b'].map((name) => ({
+    name,
+    task_digest: name.repeat(64),
+    environment_digest: 'c'.repeat(64),
+    model_digest: 'd'.repeat(64),
+  }));
+  const sample = rows.slice(0, 4).map((row, index) => ({
+    ...row,
+    ...manifest[Math.floor(index / 2)],
+    ok: index > 0,
+    executed: true,
+    calls: 2,
+    tool_digest: row.mode === 'plugins' ? 'e'.repeat(64) : null,
+  }));
+  const check = (index: number, patch: object) => comparePairedHosts(
+    encode(sample.map((row, i) => (i === index ? { ...row, ...patch } : row))), manifest,
+  );
+  const full = check(0, {});
+  assert.equal(full.causal, false);
+  assert.equal(full.execution.native.executed, 2);
+  assert.equal(full.execution.plugins.coverage, 1);
+  assert.equal(full.execution.plugins.calls, 4);
+  assert.equal(full.perSuccess.native.successes, 1);
+  assert.equal(full.perSuccess.native.tokens, 42);
+  assert.equal(full.perSuccess.plugins.tokens, 24);
+  assert.equal(full.perSuccess.native.humanInterventions, 2);
+  assert.equal(full.perSuccess.plugins.ms, 21);
+  assert.equal(full.assessment.qualityAndCostImproved, true);
+  assert.doesNotMatch(JSON.stringify(full), /e{64}/u);
+  const missing = check(1, { tool_digest: null });
+  assert.deepEqual(missing.execution.plugins.missing, ['a']);
+  assert.equal(missing.execution.plugins.coverage, null);
+  assert.equal(missing.assessment.qualityAndCostImproved, null);
+  const skipped = check(1, { executed: false, calls: 0 });
+  assert.equal(skipped.execution.plugins.coverage, 0.5);
+  assert.deepEqual(skipped.execution.plugins.notExecuted, ['a']);
+  assert.equal(skipped.assessment.qualityAndCostImproved, null);
+  assert.equal(check(0, { calls: undefined }).execution.native.calls, null);
+  assert.equal(check(0, { executed: undefined }).execution.native.coverage, null);
+  const noHuman = check(1, { human_interventions: undefined });
+  assert.equal(noHuman.assessment.qualityAndCostImproved, null);
+  const overflow = sample.map((row) => ({ ...row,
+    human_interventions: row.mode === 'native' ? Number.MAX_SAFE_INTEGER : undefined }));
+  assert.throws(() => comparePairedHosts(encode(overflow), manifest), /overflow/u);
+  const worse = sample.map((row, i) => ({ ...row, ok: i !== 3 }));
+  assert.equal(comparePairedHosts(encode(worse), manifest).assessment.quality, 'regressed');
+  assert.equal(check(1, { human_interventions: 6 }).assessment.qualityAndCostImproved, false);
+  assert.equal(check(0, { ok: true }).assessment.qualityAndCostImproved, false);
+  assert.equal(check(3, { ok: false }).assessment.quality, 'mixed');
+  assert.equal(check(3, { ok: false }).assessment.qualityAndCostImproved, null);
+  assert.equal(check(1, { ok: false }).assessment.quality, 'unchanged');
+  const noSuccess = check(2, { ok: false });
+  assert.equal(noSuccess.perSuccess.native.tokens, null);
+  assert.equal(noSuccess.assessment.qualityAndCostImproved, null);
+  const expensive = check(1, { usage: { ...rows[0]!.usage, input_tokens: 500 } });
+  assert.equal(expensive.assessment.qualityAndCostImproved, false);
+  const legacy = comparePairedHosts(encode(rows));
+  assert.equal(legacy.execution.native.coverage, null);
+  assert.equal(legacy.assessment.qualityAndCostImproved, null);
+  for (const invalid of [{ calls: -1 }, { calls: 0 }, { executed: 1 }, { tool_digest: 'f'.repeat(64) }]) {
+    assert.throws(() => check(0, invalid), /Invalid execution/u);
+  }
+  assert.throws(() => check(1, { tool_digest: 'broken' }), /Invalid execution/u);
+  assert.throws(() => check(1, { calls: Number.MAX_SAFE_INTEGER }), /overflow/u);
+});
