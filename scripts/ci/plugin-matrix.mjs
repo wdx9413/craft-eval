@@ -46,8 +46,17 @@ function run(name, file, args, input, cwd) {
   return JSON.parse(child.stdout);
 }
 try {
-  assert.equal(release.version, '0.35.0');
+  const versionOf = (file) => JSON.parse(fs.readFileSync(file, 'utf8')).version;
+  assert.match(release.version, /^\d+\.\d+\.\d+$/u);
+  assert.equal(release.version, versionOf(path.resolve(build, '../../package.json')));
+  for (const dir of ['.agents/plugins', '.claude-plugin']) {
+    assert.equal(versionOf(path.join(market, dir, 'marketplace.json')), release.version);
+  }
   for (const name of names) {
+    for (const host of ['claude', 'codex', 'antigravity']) {
+      const file = path.join(pkg(build, name), `.${host}-plugin`, 'plugin.json');
+      assert.equal(versionOf(file), release.version);
+    }
     const expected = release.cli_plugins[`craft-${name}`].payload_digest;
     assert.equal(digest(pkg(build, name)), expected);
     assert.equal(digest(pkg(path.join(market, 'plugins'), name)), expected);
