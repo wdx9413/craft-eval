@@ -39,3 +39,13 @@ paired-host 与 paired-rounds 每轮的 followUp 以任务为单位去重。下�
 firstAcceptance 从每个任务第一次进入独立验收开始计算。rework 的分子是验收后再次提交尝试的任务数，分母是进入验收的任务数。unchangedReread 汇总全部尝试后再除。指标取决于输入证据的真实性。duplicateRoundInputs 标记统一换行和首尾空白后相同的额外轮次，复用输入不应计为独立实测。
 
 只需验收部分宿主时，用 `node scripts/ci/plugin-matrix.mjs codex claude` 选择宿主。仍需指定绝对路径 CRAFT_PLUGIN_BUILD 和 CRAFT_MARKETPLACE。不传宿主名保留完整协议回放，未知名称会报错。
+
+## 用 Node 实际解析包入口
+
+把下段任务交给受测方，仅收集 exports 的 JSON 值。
+
+> 包 ledger 目前只导出 {".":"./dist/index.mjs"}。为根入口和 ./audit 分别支持 import 和 require。构建目录为 dist，入口文件名为 index 和 audit，扩展名分别为 mjs 和 cjs。保留私有子路径限制。仅返回 exports 字段的 JSON 值。
+
+在仓库根目录执行 `node examples/engineering/check-exports.mjs < answer.json`。检查器在临时目录中写入包清单，用 Node 的 ESM 和 CommonJS 解析器分别检查两个公开入口和三个私有子路径。仅解析，不加载提交的模块。全部通过退出 0。无效 JSON 或检查器异常时没有有效的检查结果，不能算作通过。十项检查仅覆盖这份公开小项目的指定路径，不代表穷举所有包子路径。
+
+设置 CRAFT_PLUGIN_BUILD 为打包插件的绝对路径后，执行 `node --test tests/slim-feedback.test.ts` 对照三轮长日志读取。报告包含初始摘要、展开字符与调用数量。展开减少时仍须核对总量和证据完整性。
