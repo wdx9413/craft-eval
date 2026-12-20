@@ -1,0 +1,19 @@
+scripts/ci/plugin-matrix.mjs
+  s_36798fe2e13ccc::t_acccbbdc589562 49-54,56-59
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612172125.163",
+  "base_commit_sha": "b60d81df974754faaf0be20346753d2d97ae4c73",
+  "prompts": {},
+  "sessions": {
+    "s_36798fe2e13ccc": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29383-16ce-7180-a123-d5fc7149ec4b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
