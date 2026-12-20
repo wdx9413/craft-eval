@@ -15,7 +15,7 @@ import { loadScenario, runScenario, scenarioCases } from './scenario.js';
 import { writeHtmlReport } from './report-html.js';
 import { runMutations, type MutationReport } from './mutation.js';
 import { calibrateJudge } from './calibration.js';
-import { readPairedHosts, readPairedRounds } from './paired-host.js';
+import { engineeringProbes, readPairedHosts, readPairedRounds } from './paired-host.js';
 import { auditContextPack } from './context-audit.js';
 
 interface Options {
@@ -124,6 +124,7 @@ commands:
   run <suite> <subject> <runtime> --workspace <dir> --output <dir> [--trials N] [--parallelism N] [--workspace-mode isolated|shared] [--fail-fast] [--workspace-source <dir>] [--keep-traces] [--max-output-bytes N] [--fail-on-failed]
   report <run_dir>
   rescore <run_dir> --workspace <dir> --output <dir>
+  engineering-probes <directory> <daily|reserved> [answers.json]
   paired-host <observations.jsonl> [manifest.json]
   paired-rounds <manifest.json> <round.jsonl> <round.jsonl> <round.jsonl> ...
   compare <baseline> <candidate> [--require-gain]
@@ -152,6 +153,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       requireArgs(positional, 1, USAGE);
       const suite = await loadSuite(positional[0]!);
       result = { status: 'valid', suite_id: suite.suite_id, cases: suite.cases.length };
+    } else if (command === 'engineering-probes') {
+      requireArgs(positional, 2, USAGE);
+      result = await engineeringProbes(positional[0]!, positional[1]!, positional[2]);
     } else if (command === 'paired-rounds') {
       result = await readPairedRounds(positional[0]!, positional.slice(1));
     } else if (command === 'paired-host') {

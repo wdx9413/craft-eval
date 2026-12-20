@@ -49,7 +49,7 @@ test('reject invalid pairs, non-measurements and unsafe sums', () => {
   assert.throws(() => comparePairedHosts(' '.repeat(1000001)), /exceeds/);
   assert.throws(() => comparePairedHosts(encode(rows.slice(1))), /Missing/);
   assert.throws(() => comparePairedHosts(encode([...rows, rows[0]])), /Duplicate/);
-  for (const patch of [{ name: 'other' }, { mode: 'test' }, { ok: 'yes' }, { exit: 1 }, { ms: -1 },
+  for (const patch of [{ name: 'other' }, { mode: 'test' }, { ok: 'yes' }, { exit: 1, ok: true }, { ms: -1 },
     { usage: null }, { human_interventions: -1 },
     { usage: { ...rows[0]!.usage, cached_input_tokens: 19 } }]) {
     assert.throws(() => comparePairedHosts(encode([{ ...rows[0], ...patch }, ...rows.slice(1)])), /Invalid/);
@@ -220,4 +220,70 @@ test('alternating rounds include failed tasks, preserve pair differences and rej
   assert.equal(result.rounds[0]!.bothFailed.length, 1);
   await assert.rejects(readPairedRounds(manifest, files.slice(1)), /round count/);
   await assert.rejects(readPairedRounds(manifest, [files[0]!, files[2]!, files[1]!]), /alternating/u);
+});
+
+test('charge failed attempts once and separate first pass from independent completion', () => {
+  const first = { ...rows[0]!, attempt: 1, exit: 2, calls: 1, executed: true };
+  const retry = { ...first, attempt: 2, exit: 0, ok: true, human_interventions: 0 };
+  const result = (attempts: unknown[]) => comparePairedHosts(encode([...attempts, ...rows.slice(1)]));
+  const report = result([first, retry]);
+  assert.deepEqual(report.outcomes.native, {
+    attempts: 9, nonzeroExits: 1, firstPassRate: 6 / 8, independentCompletionRate: 0,
+  });
+  assert.equal(report.outcomes.plugins.independentCompletionRate, 6 / 8);
+  assert.equal(report.allTotals.input.native, 162);
+  assert.equal(report.allTotals.cached.native, 54);
+  assert.equal(report.perSuccess.native.tokens, 189 / 7);
+  assert.equal(report.allTotals.ms.native, 225);
+  assert.equal(result([first]).outcomes.native.nonzeroExits, 1);
+  const unknown = result([{ ...first, calls: undefined, executed: undefined }, { ...retry, human_interventions: undefined }]);
+  assert.equal(unknown.outcomes.native.independentCompletionRate, null);
+  assert.equal(unknown.execution.native.coverage, null);
+  assert.throws(() => result([retry]), /initial/);
+  assert.throws(() => result([first, first]), /Duplicate/);
+  assert.throws(() => result([first, retry, { ...retry, attempt: 3 }]), /Duplicate/);
+  assert.throws(() => result([first, { ...retry, tool_digest: null }]), /Changed tool/);
+  assert.throws(() => result([first, { ...retry, ms: Number.MAX_SAFE_INTEGER }]), /overflow/);
+});
+
+test('public probes bind inputs and scoring without printing supplied answers', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'probes-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.cpSync('examples/engineering', dir, { recursive: true });
+  const file = path.join(dir, 'answers.json');
+  function run(...args: string[]) {
+    return spawnSync(process.execPath, [path.join(import.meta.dirname, '../src/cli.js'),
+      'engineering-probes', dir, ...args], { encoding: 'utf8' });
+  }
+  const probes = path.join(dir, 'probes.tsv');
+  const data = fs.readFileSync(probes, 'utf8').trim().split('\n');
+  for (const split of ['daily', 'reserved']) {
+    const batch = run(split);
+    assert.equal(batch.status, 0, batch.stderr);
+    const questions = JSON.parse(batch.stdout).questions;
+    const selected = data.filter((_, i) => ((i + 1) % 3 === 0) === (split === 'reserved'));
+    assert.equal(questions.length, selected.length);
+    const answers = selected.map((line, i) => ({
+      id: questions[i].id, answer: JSON.parse(line.split('\t')[2]!),
+    }));
+    fs.writeFileSync(file, JSON.stringify(answers));
+    assert.equal(JSON.parse(run(split, file).stdout).correct, answers.length);
+    const wrong = { id: answers[0]!.id, answer: 'private-response' };
+    fs.writeFileSync(file, JSON.stringify([wrong]));
+    const result = run(split, file);
+    assert.equal(JSON.parse(result.stdout).missing.length, answers.length - 1);
+    assert.deepEqual(JSON.parse(result.stdout).wrong, [wrong.id]);
+    assert.ok(!result.stdout.includes(wrong.answer));
+    for (const invalid of [{}, [null], [wrong, wrong], [{ id: wrong.id }]]) {
+      fs.writeFileSync(file, JSON.stringify(invalid));
+      assert.equal(run(split, file).status, 2);
+    }
+  }
+  assert.equal(run('invalid').status, 2);
+  for (const bad of ['', 'other\tinput\t0', 'x\tinput', data[0]!.split('\t')[0] + '\tinput']) {
+    fs.writeFileSync(probes, [bad, ...data.slice(1)].join('\n'));
+    assert.equal(run('daily').status, 2);
+  }
+  fs.writeFileSync(path.join(dir, 'tasks.tsv'), Array(120).fill('domain').join('\n'));
+  assert.equal(run('reserved').status, 2);
 });

@@ -1,9 +1,12 @@
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { isUtf8 } from 'node:buffer';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 
 const limit = 1_000_000;
-const tasks = ['orientation', 'bug', 'handoff', 'log', 'contract', 'privacy', 'exception', 'delivery'];
+const legacyTasks = ['orientation', 'bug', 'handoff', 'log', 'contract', 'privacy', 'exception', 'delivery'];
 
 const fields = ['task_digest', 'model_digest', 'environment_digest'] as const;
 type Identity = Record<typeof fields[number], string>;
@@ -11,7 +14,7 @@ type Identity = Record<typeof fields[number], string>;
 function expectedTasks(manifest: unknown) {
   const expected = new Map<string, Identity | null>();
   if (manifest === undefined) {
-    for (const name of tasks) expected.set(name, null);
+    for (const name of legacyTasks) expected.set(name, null);
     return expected;
   }
   if (!Array.isArray(manifest) || !manifest.length) throw new Error('Invalid manifest');
@@ -33,6 +36,7 @@ interface Observation extends Partial<Identity> {
   name: string;
   mode: string;
   exit: number;
+  attempt?: number;
   ok: boolean;
   ms: number;
   executed?: boolean;
@@ -54,7 +58,8 @@ function parseObservation(line: string, expected: Map<string, Identity | null>):
   const row: Observation = parseJson(line);
   const identity = expected.get(row?.name);
   if (identity === undefined || !['native', 'plugins'].includes(row.mode)
-      || row.exit !== 0 || typeof row.ok !== 'boolean') {
+      || !Number.isSafeInteger(row.exit) || (row.exit !== 0 && row.ok)
+      || typeof row.ok !== 'boolean') {
     throw new Error('Invalid paired observation');
   }
   if (identity && fields.some((key) => row[key] !== identity[key])) throw new Error('Identity mismatch');
@@ -134,15 +139,57 @@ function summarizeSide(pairs: Pair[], side: keyof Pair, totals: ReturnType<typeo
   };
 }
 
+// Retries require explicit consecutive numbers. An unnumbered row is a single observation.
+function accumulated(previous: Observation | undefined, row: Observation): Observation {
+  if (!previous) {
+    if (row.attempt !== undefined && row.attempt !== 1) throw new Error('Invalid initial attempt');
+    return row;
+  }
+  if (!previous.attempt || row.attempt !== previous.attempt + 1 || previous.ok) {
+    throw new Error('Duplicate observation or invalid retry');
+  }
+  if (previous.tool_digest !== row.tool_digest) throw new Error('Changed tool between attempts');
+  function add(a?: number, b?: number) {
+    return a === undefined || b === undefined ? undefined : a + b;
+  }
+  return {
+    ...row,
+    ms: previous.ms + row.ms,
+    calls: add(previous.calls, row.calls),
+    human_interventions: add(previous.human_interventions, row.human_interventions),
+    executed: previous.executed === row.executed ? row.executed : undefined,
+    usage: {
+      input_tokens: previous.usage.input_tokens + row.usage.input_tokens,
+      cached_input_tokens: previous.usage.cached_input_tokens + row.usage.cached_input_tokens,
+      output_tokens: previous.usage.output_tokens + row.usage.output_tokens,
+    },
+  };
+}
+
+function outcomes(rows: Observation[]) {
+  const tasks = rows.filter(row => (row.attempt ?? 1) === 1);
+  const assisted = new Set(rows.filter(row => row.human_interventions).map(row => row.name));
+  const successes = rows.filter(row => row.ok);
+  return {
+    attempts: rows.length,
+    nonzeroExits: rows.filter(row => row.exit !== 0).length,
+    firstPassRate: tasks.filter(row => row.ok).length / tasks.length,
+    independentCompletionRate: rows.every(row => row.human_interventions !== undefined)
+      ? successes.filter(row => !assisted.has(row.name)).length / tasks.length
+      : null,
+  };
+}
+
 export function comparePairedHosts(text: string, manifest?: unknown) {
   if (Buffer.byteLength(text) > limit) throw new Error('Paired input exceeds 1000000 bytes');
   const expected = expectedTasks(manifest);
   const rows = new Map<string, Observation>();
+  const attempts: Observation[] = [];
   for (const line of text.trim().split(/\r?\n/u)) {
     const row = parseObservation(line, expected);
     const key = `${row.mode}:${row.name}`;
-    if (rows.has(key)) throw new Error(`Duplicate observation: ${key}`);
-    rows.set(key, row);
+    rows.set(key, accumulated(rows.get(key), row));
+    attempts.push(row);
   }
   const improved: string[] = [];
   const regressed: string[] = [];
@@ -180,6 +227,10 @@ export function comparePairedHosts(text: string, manifest?: unknown) {
   return {
     identity: manifest === undefined ? 'unchecked' : 'manifest-matched',
     allTotals,
+    outcomes: {
+      native: outcomes(attempts.filter(row => row.mode === 'native')),
+      plugins: outcomes(attempts.filter(row => row.mode === 'plugins')),
+    },
     execution: { native: native.execution, plugins: plugins.execution },
     perSuccess: { native: baseline, plugins: candidate },
     assessment: { quality, qualityAndCostImproved, limitations },
@@ -255,4 +306,34 @@ export async function readPairedRounds(manifest: string, files: string[]) {
       plugins: distribution(timings.map(t => t.plugins)),
       delta: distribution(timings.map(t => t.delta)),
     } };
+}
+
+// Public probes exercise a decision on a small input, never an entire engineering task.
+export async function engineeringProbes(directory: string, split: string, answers?: string) {
+  if (!['daily', 'reserved'].includes(split)) throw new Error('Invalid split');
+  const lines = async (name: string) => (await readBounded(join(directory, name))).trim().split(/\r?\n/u);
+  const tasks = await lines('tasks.tsv');
+  const probes = await lines('probes.tsv');
+  if (tasks.length !== 120 || probes.length !== tasks.length) throw new Error('Incomplete probe set');
+  const expected = new Map<string, unknown>();
+  const questions = [];
+  for (const [index, task] of tasks.entries()) {
+    const [domain, title] = task.split('\t');
+    const [label, input, answer] = probes[index]!.split('\t');
+    if (!input || !title || title !== label || !answer) throw new Error('Invalid probe binding');
+    if ((split === 'reserved') !== ((index + 1) % 3 === 0)) continue;
+    const id = createHash('sha256').update(JSON.stringify([index + 1, task, probes[index]])).digest('hex');
+    expected.set(id, parseJson(answer));
+    questions.push({ id, domain, title, input });
+  }
+  if (answers === undefined) return { split, questions };
+  const rows = parseJson(await readBounded(answers));
+  if (!Array.isArray(rows)) throw new Error('Expected answer array');
+  const wrong: string[] = [];
+  for (const row of rows) {
+    if (!expected.has(row?.id) || !Object.hasOwn(row, 'answer')) throw new Error('Unknown or duplicate answer');
+    if (!isDeepStrictEqual(expected.get(row.id), row.answer)) wrong.push(row.id);
+    expected.delete(row.id);
+  }
+  return { split, total: questions.length, correct: rows.length - wrong.length, wrong, missing: [...expected.keys()] };
 }

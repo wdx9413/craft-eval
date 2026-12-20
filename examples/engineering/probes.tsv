@@ -1,0 +1,120 @@
+设计订单撤销，已付款禁止	按顺序给出撤销动作。未付、已付、已撤销，动作取 cancel/reject/noop	["cancel","reject","noop"]
+梳理导出字段与隐私冲突	请求导出 name、id、city。隐私规则仅准匿名 city，返回可导字段数组	["city"]
+给批处理补断点方案	批次写到 51，仅 50 已确认。返回 resumeFrom 和重试幂等键字段，唯一字段为 orderId	{"resumeFrom":51,"key":"orderId"}
+把单机索引迁到共享盘	两进程同时更新共享索引。返回需互斥的 writer 数及校验失败后的 rollback 布尔值	{"writers":1,"rollback":true}
+拆分退款模块	支付端以分传值 385，退款端以元记账，调用方 pay。返回 caller、yuan	{"caller":"pay","yuan":3.85}
+需求改为支持访客	依赖为 guest→auth→session，billing 独立。按拓扑顺序列出 guest 变化影响的下游	["auth","session"]
+为多语言检索设计验收	中文召回 5 采用 2，英文召回 4 采用 1。返回 recalled、adopted 合计	{"recalled":9,"adopted":3}
+确定跨时区报表边界	纽约 2026-03-08 当地自然日。返回 UTC 半开区间起止，ISO 到秒，Z 后缀	["2026-03-08T05:00:00Z","2026-03-09T04:00:00Z"]
+评估消息顺序保证	仅同分区有序。a、b 在 p1，c 在 p2。按 ab、ac、bc 返回是否有序保证	[true,false,false]
+审批要求同时自动发布和手动确认	生产同时要求无人确认和必须审批。返回 conflict 和 publish 布尔值	{"conflict":true,"publish":false}
+增加按标签筛选	对象 a=[x,y]、b=[y]。按空条件、全含 x 与 y 两次查询，返回 ID 数组对	[["a","b"],["a"]]
+实现批量去重	输入 [4,2,4,3,2]，保留第一次出现，返回列表	[4,2,3]
+增加日期范围查询	从 [2,3,5,7,9] 返回 [3,7) 内数字	[3,5]
+实现只读预览	原文件 abc，预览替换 b 为 x。返回 preview、disk 字符串	{"preview":"axc","disk":"abc"}
+实现审计分页	按时间再按 ID 升序，每页 2 条，输入 1:b,2:c,1:a,1:d。返回各页 ID	[["a","b"],["d","c"]]
+增加配置覆盖	默认 enabled=true、limit=9，覆盖 false 和 0。返回最终对象	{"enabled":false,"limit":0}
+增加 CSV 导出	单个 CSV 单元格含 a、一个双引号、换行、b，返回编码字符串，行末无分隔符	"\"a\"\"\nb\""
+实现过期缓存	缓存写入 20，TTL=5。按 24、25、26 返回可用性	[true,false,false]
+实现本地搜索	按包含京筛选，分数降序同分稳定。南京2、东京2、上海3、北京3，返回名字	["北京","南京","东京"]
+添加失败摘要	错误证据 timeout、缺失、timeout、io。返回 timeout、unknown、io 计数	{"timeout":2,"unknown":1,"io":1}
+支持取消任务	进程树 1→2→3，1→4。取消 2，按升序返回仍活跃 PID	[1,4]
+实现限流队列	两槽 FIFO，时长 [4,1,2,2]，从 0 开始。返回各作业开始时间	[0,0,1,3]
+增加结构化诊断	读取配置失败 ENOENT。返回仅含 ok 布尔和 code 的对象	{"ok":false,"code":"ENOENT"}
+实现任务分组	记录 a:x、b:x、a:y，按组返回有序任务列表	{"a":["x","y"],"b":["x"]}
+实现回放预览	预览两条命令，均无执行授权。返回 planned、executed 数	{"planned":2,"executed":0}
+修复负数金额被接受	仅负数非法，按 -1、0、1 返回是否合法	[false,true,true]
+修复重复消息扣两次库存	库存 9，事件 a 减 2，a 重放，再 b 减 3。返回库存	4
+修复空数组导致崩溃	输入 []，返回大于 3 的元素数组	[]
+修复最后一页重复	每页 2 条，ID [1,2,3,4]，返回非空页数组	[[1,2],[3,4]]
+修复时区偏移	UTC 2026-01-31 18:00 转上海，返回 YYYY-MM-DD	"2026-02-01"
+修复文件重命名后旧索引命中	a.ts→b.ts→c.ts 后按符号查找，返回路径数组	["c.ts"]
+修复布尔字符串误判	仅 true 字符串启用。输入 false、true、0，返回布尔数组	[false,true,false]
+修复大整数精度丢失	十进制 ID 9007199254740993 往返后返回字符串	"9007199254740993"
+修复超时未释放句柄	单槽，A 超时已取消，B 入队。返回 active 作业名和 leaked 数	{"active":"B","leaked":0}
+修复多字节截断	按 UTF-8 取 A中文 前 5 字节中完整字符，返回字符串	"A中"
+修复过期凭据被采用	有效期截止 15，当前时刻 14、15 两次检查，返回可用性	[true,false]
+修复重复订阅	订阅 x、x、y 后发一条通知，返回各接收次数	{"x":1,"y":1}
+修复删除后缓存复活	持久层 k=old 后 tombstone(k)，再加载旧快照。返回可见键数组	[]
+修复空价格计为零	三条价格 null、0、5，返回 unknown 和 zero 数量	{"unknown":1,"zero":1}
+修复错误码被吞	子程序返回 17，包装层保留原退出码。返回整数	17
+拆解解析器	旧语法 a=1;b=two，值均为字符串。返回解析对象	{"a":"1","b":"two"}
+统一配置读取	旧键 wait=3，新键 timeout 优先。按仅旧键、再有 timeout=0 返回生效秒数	[3,0]
+替换排序实现	升序 a:2,b:1,c:2,d:1，返回稳定排序的 ID	["b","d","a","c"]
+拆分日志格式化	日志源 api，退出 9。返回仅有 source、exit 的对象	{"source":"api","exit":9}
+重构路径规范化	规范化 /tmp/my dir/./a/../b，返回路径	"/tmp/my dir/b"
+统一时间单位	旧记录 17 秒、新记录 19000 毫秒，统一返回毫秒数组	[17000,19000]
+提取公共契约	历史调用只传 id，新增 tag。返回 required 与 optional 字段名数组	{"required":["id"],"optional":["tag"]}
+合并重复验证逻辑	旧规则 1≤n<4，输入 0,1,3,4，返回布尔数组	[false,true,true,false]
+迁移事件存储	旧记录 {key:x}、新记录 {id:y}，返回统一 ID 数组	["x","y"]
+改成流式汇总	按块累加整数 1 到 100000，含端点，返回和	5000050000
+新增共享可选字段	生产者新增 note 可选，旧消费者只读 id。传 id=7，返回旧消费者对象	{"id":7}
+上游删枚举值	撤销枚举 HOLD，web 使用 HOLD、cli 使用 OK、worker 使用 HOLD。返回受影响者	["web","worker"]
+联调第四仓失败	a、b、c 通过，d 失败。返回 ready 和 failed 仓名数组	{"ready":false,"failed":["d"]}
+发布顺序含循环依赖	依赖 a→b→c→a，返回可执行的拓扑前缀数组	[]
+多仓仅授权两仓	授权 a,b，申请改 a,c。返回可改仓名数组	["a"]
+契约变化后复用联调	联调覆盖 a@1 b@2，当前 a@1 b@3。返回需重新核验的变更仓名	["b"]
+前端和接口字段更名	接口 total 改 amount，值 12。按接口、界面顺序返回新对象	[{"amount":12},{"amount":12}]
+共享配置切换	默认关闭、配置开启、删除配置，按序返回生效状态	[false,true,false]
+消费者独立升级	旧生产者仅传 id=2，新消费端缺 locale 默认 zh。返回完整对象	{"id":2,"locale":"zh"}
+子仓已提交但未部署	提交成功但部署未执行，返回 committed 和 deployed	{"committed":true,"deployed":false}
+28 个失败仅两条超时	失败请求编号 1 到 28，仅 5、7 记录 timeout。返回 timeout、unknown 数量	{"timeout":2,"unknown":26}
+本地修复实例旧提交	修复在 c2，实例仍为 c1。返回 effective 布尔和 running 提交	{"effective":false,"running":"c1"}
+比较两个机房缺一个样本	预期 dc1、dc2，只有 dc2 健康样本。返回未验证机房数组	["dc1"]
+识别请求重复日志	请求日志 a,a,b,c,c,c。返回唯一请求数	3
+同请求出现矛盾结果	a 成功后又报告同一尝试失败，b 成功。返回冲突 ID 数组	["a"]
+排查依赖超时	客户端 2 秒超时，上游 3 秒成功。返回 client、upstream 状态，用 timeout/ok	{"client":"timeout","upstream":"ok"}
+跨服务跨度缺父节点	跨度 a 无父，b 父 a，c 父 x。返回孤儿跨度数组	["c"]
+队列积压且吞吐不变	积压增长 20%，吞吐持平，无其他证据。返回 rootCause，未知用 null	{"rootCause":null}
+回放空日志	无日志、无探针，返回 healthy，未知用 null	{"healthy":null}
+对比配置漂移	东区 x=1,y=2，西区 x=3,y=2。仅返回不同的键数组	["x"]
+诊断端口监听但请求失败	TCP 通、HTTP 503。返回 listening 与 ready	{"listening":true,"ready":false}
+追踪重试后成功	请求 a 两次 503 后 200。返回 attempts、failures、success 布尔	{"attempts":3,"failures":2,"success":true}
+多语言请求定位	Java 运行 j2 本地 j1，Go 运行 g1 本地 g1。仅返回提交一致的语言	["Go"]
+时间窗不交叠	窗口 [1,5) 与 [5,8)，返回可比较秒数	0
+故障样本含隐私	日志 request=r1,private=fixture。只允许保留 request，返回对象	{"request":"r1"}
+追踪审批状态机	order.ts 中 if (paid) status='approved'。返回 guard、source 字符串	{"guard":"paid","source":"order.ts"}
+定位金额换算	pay.ts 将 cents=121 除以 100，返回 cents、yuan	{"cents":121,"yuan":1.21}
+追踪授权条件	允许条件 admin 或 owner，按 00、01、10、11 返回拒绝组合字符串数组	["00"]
+识别配置开关	默认 false，用户显式 true，返回 default 和 effective	{"default":false,"effective":true}
+解析消息消费者	主题列表为 orders 和 env.TOPIC，环境未知。按序返回主题，未知用 null	["orders",null]
+分析跨文件字段	api.ts→mapper.ts→dao.ts，返回从接口到数据库的文件顺序	["api.ts","mapper.ts","dao.ts"]
+定位幂等约束	DDL 为 events UNIQUE(tenant,eventId)，返回 table 和 key 数组	{"table":"events","key":["tenant","eventId"]}
+识别数据库访问	load 执行 SELECT，save 执行 UPDATE。返回 read、write 函数名	{"read":"load","write":"save"}
+分析接口变更历史	diff 新增 comment，提交说明为空。返回 added 字段数组及 reason，未知为 null	{"added":["comment"],"reason":null}
+推导测试影响	a.test.ts 调用 b，b 调用 c，x.test.ts 调用 d。修改 c 返回受影响测试数组	["a.test.ts"]
+记录临时要求	仅本次任务使用英文，任务结束，返回保留的全局偏好数组	[]
+明确更正偏好	明确将输出语言 en 更正为 zh，返回生效字符串	"zh"
+同任务重试三次	证据任务 a,a,a,b，返回独立任务数	2
+经验仅展示	展示两次，采用零次。返回 verifiedSuccess 次数	0
+采用后目标不匹配	目标 web，回执 scope=cli 且通过，返回是否晋升	false
+已生效经验出现反例	生效经验出现已确认反例，返回 active 或 suspended	"suspended"
+无关文件更新	知识依赖 a,b，仅 c 改动，返回是否仍可用	true
+来源删除	来源 a 删除，b 依赖 a，c 依赖 b，返回受影响派生条目	["b","c"]
+备份恢复含遗忘记录	备份含 a,b，遗忘墓碑 a，返回恢复后可见项	["b"]
+同名项目不同克隆	两克隆同名但无绑定，仅 A 写入。返回 B 能召回的 ID 数组	[]
+合并重叠账单	请求 a=5、b=3 与 b=3、c=1 两份账单，返回总金额	9
+账单缺少金额	两条请求金额 1、未知，返回完整总金额，无法计算用 null	null
+缓存输入占半数	输入 100 含缓存 50，输出 20，返回计费前 token 总数	120
+日志缺退出码	有 stdout 无 exit，返回 complete 布尔	{"complete":false}
+重复读取无变化内容	已读行 1 到 20，文件不变再读 15 到 25，返回需新增读取的闭区间	[21,25]
+文件修改一行	只有第 4 行变动，无上下文扩展，返回需展开的行号数组	[4]
+压缩遗漏关键断言	压缩丢失唯一失败断言。返回策略 compact 或 conservative	"conservative"
+代理重复调查	三个代理读取相同内容各一次，返回首次之后的重复数	2
+触达硬限制	当前 100、硬上限 100，返回 checkpoint、continue 布尔	{"checkpoint":true,"continue":false}
+失败重试后通过	失败 80 输入 5 输出，重试 60 输入 7 输出，返回总 token	152
+输入含模拟手机号	字段 trace=t1 与模拟电话 phone=PHONE_TEST，返回只保留 trace 的报告	{"trace":"t1"}
+工具异常含测试密钥	异常 code=E3 携带密钥占位符，返回仅保留 code 的对象	{"code":"E3"}
+检测嵌套编码数据	嵌套编码超出检查深度，返回 allow 布尔	{"allow":false}
+图片无法识别	图片 OCR 无法执行，向外发送，返回是否允许	false
+扫描文档无法解析	扫描 PDF 无可提取文本，写入长期库，返回是否允许	false
+压缩附件超过限额	10 MB 限额，声明解压 12 MB，返回应展开字节数	0
+子任务传递敏感日志	传递日志含原文与 count=3，只保留 count，返回对象	{"count":3}
+评测写入原始提示	评测包含 prompt、duration、tokens，按顺序返回可保留指标名数组	["duration","tokens"]
+临时缓存过期	缓存 a 到期 9、b 到期 11，当前 10，返回应清理项	["a"]
+外部服务未配置	未配置远端服务，返回允许的外部调用次数	0
+写入中断后重启	节点 a 完成，b 中断，c 依赖 b。返回恢复后执行顺序	["b","c"]
+过期租约被接管	旧租约 A 到期，新持有者 B，返回允许写入者数组	["B"]
+两代理写同文件	两代理修改同一路径，无合并机制，返回最大安全并发数	1
+未知外部写入结果	远端写入响应丢失，返回下一步 readback 或 retry	"readback"
+切换宿主恢复任务	恢复时任务 ID 一致但工作树摘要变化，返回是否可复用旧验证	false
