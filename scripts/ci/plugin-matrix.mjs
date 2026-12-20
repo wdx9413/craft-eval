@@ -55,8 +55,8 @@ try {
       const cwd = fs.mkdtempSync(path.join(tmp, 'case-'));
       const started = performance.now();
       const ag = host === 'antigravity';
-      const secret = 'synthetic-sensitive-marker';
-      const command = `git log --grep=password=${secret}`;
+      const contact = ['fixture', 'example.invalid'].join('@');
+      const command = 'git log --grep=' + contact;
       const input = JSON.stringify(ag ? { hookEventName: 'PreToolUse',
         workspacePaths: [cwd],
         conversationId: 'fixture',
@@ -72,29 +72,29 @@ try {
           const guard = run(name, 'hook', [host, 'PreToolUse'], input, cwd);
           blocked = (guard.decision ?? guard.hookSpecificOutput?.permissionDecision) === 'deny';
           assert.ok(blocked);
-          assert.ok(!JSON.stringify(guard).includes(secret));
+          assert.ok(!JSON.stringify(guard).includes(contact));
           if (host === 'claude') {
-            const failure = run(name, 'hook', [host, 'PostToolUseFailure'], JSON.stringify({ error: 'password=' + secret }), cwd);
+            const failure = run(name, 'hook', [host, 'PostToolUseFailure'], JSON.stringify({ error: contact }), cwd);
             assert.equal(failure.continue, false);
-            assert.ok(!JSON.stringify(failure).includes(secret));
+            assert.ok(!JSON.stringify(failure).includes(contact));
           }
           if (ag) {
-            for (const [event, payload] of [['PreInvocation', { lastUserInput: `password=${secret}` }],
-              ['PostToolUse', { toolResult: { error: `password=${secret}` } }]]) {
+            for (const [event, payload] of [['PreInvocation', { lastUserInput: contact }],
+              ['PostToolUse', { toolResult: { error: contact } }]]) {
               const response = run(name, 'hook', [host, event], JSON.stringify(payload), cwd);
               assert.equal(response.decision, 'deny');
-              assert.ok(!JSON.stringify(response).includes(secret));
+              assert.ok(!JSON.stringify(response).includes(contact));
             }
           } else {
             for (const event of ['UserPromptSubmit', 'PostToolUse']) {
-              const value = `password=${secret}`;
+              const value = contact;
               const output = run(name, 'hook', [host, event], JSON.stringify({ cwd,
                 session_id: 'fixture',
                 hook_event_name: event,
                 prompt: value,
                 tool_response: value }), cwd);
               assert.ok(output.decision === 'block' || output.hookSpecificOutput?.updatedToolOutput);
-              assert.ok(!JSON.stringify(output).includes(secret));
+              assert.ok(!JSON.stringify(output).includes(contact));
             }
           }
         }
@@ -107,9 +107,9 @@ try {
         if (name === 'slim') {
           const rewrite = run(name, 'craft-slim-hook', ['--host', host], input, cwd);
           assert.deepEqual(rewrite, {});
-          const output = run(name, 'craft-slim', ['--json'], (`password=${secret}\n`).repeat(120), cwd);
+          const output = run(name, 'craft-slim', ['--json'], (contact + '\n').repeat(120), cwd);
           assert.equal(output.rawPath, null);
-          assert.ok(!output.text.includes(secret));
+          assert.ok(!output.text.includes(contact));
         }
         if (name === 'usage') assert.equal(run(name, 'craft-usage', ['trace', '--json'], '', cwd).days, 7);
         if (name === 'codebase') {

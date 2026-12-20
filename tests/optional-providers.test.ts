@@ -47,7 +47,7 @@ test('six standalone packages share advisory data without loading another provid
   install('super-code');
   run('craft-verify', ['--root', root, '--cmd', 'node --version', '--no-anti-gaming']);
   install('datasec');
-  const prompt = JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: 'password=synthetic-test', cwd: root });
+  const prompt = JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: ['fixture', 'example.invalid'].join('@'), cwd: root });
   assert.equal(JSON.parse(run('hook', ['claude', 'UserPromptSubmit'], prompt)).decision, 'block');
   install('usage');
   fs.mkdirSync(path.join(dir, 'sessions'));
