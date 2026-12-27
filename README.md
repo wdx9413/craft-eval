@@ -32,6 +32,14 @@ node dist/src/cli.js context-audit examples/context-audit/pack.json examples/con
 
 素材包或最终响应标记为 partial、或清单要求 Host Token 实测但回执没有该数据时，结果为 `inconclusive`，命令以非零状态退出。响应级省略数单独列入报告，不能被“素材包已完整生成”抵消。Token 估算不会冒充 Host 实测。该审计只证明回执符合给定标签和预算，不能证明检索标签正确、模型实际使用材料或任务因此变好；效果仍须通过隔离的独立任务，对比正式基线与候选版本来评测。
 
+## 个人流程回归
+
+把 `personal-agent-kit` 和 `personal-brain` 放在本仓同级，使用 Python 3.11+ 在本仓运行 `npm run test:personal`。测试用隔离的虚构记录检查跨项目接续、验收、重开和知识复查。缺少同级仓时会跳过对应的检查。
+
+要联调插件，先将 `CRAFT_PLUGIN_BUILD` 指向已核对的 `craft-capability/dist/plugins` 或本地 `craft-marketplace/plugins` 绝对路径。运行 `npm run test:personal` 会额外在临时库验证草稿与正式笔记分开确认、同名冲突拦截和复查状态。未指定插件时跳过此项。跳过不算通过。测试不读取真实任务或草稿，不连接模型，也不推送笔记。
+
+工程回放使用同一插件目录，运行 `node --test tests/collaboration-replay.test.ts tests/engineering-replay.test.ts`。回放检查失败恢复和重复证据，不能证明模型主动作出了正确选择。比较工作方法时另用保留任务，固定模型、输入、权限和验收条件，分别记录错误、首次通过、人工分钟和已知用量。缺样本、漏报、待验收分开列，不能用演示数据声称提效。
+
 ## 安装与运行
 
 需要 Node.js 24+。运行时零第三方依赖，仅用 devDependencies 里的 `typescript` 与 `@types/node` 做构建：

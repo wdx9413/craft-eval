@@ -83,6 +83,38 @@ test('same input baseline compared with focused compression', (t) => {
   assert.ok(result.stdout.length < raw.length);
 });
 
+// Replay the actual runtime, keeping the change, assertion and task identities separate.
+function recoveryCheck(root: string, taskId: string, marker: string, useId?: string) {
+  const bin = join(process.env.CRAFT_PLUGIN_BUILD!, 'craft-super-code/bin/craft-verify.mjs');
+  const env = isolatedEnv(root, { SC_TASK_ID: taskId });
+  const run = (expected: number) => {
+    const result = spawnSync(process.execPath, [bin, '--mode', 'test', '--cmd', 'node --test count.test.mjs',
+      '--anti-gaming', '--json', ...(useId ? ['--ctx-use-id', useId] : [])],
+    { cwd: root, env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(result.status, expected, result.stdout + result.stderr);
+    const data = JSON.parse(result.stdout);
+    if (expected) assert.match(data.text, /AssertionError|ERR_ASSERTION/u);
+    else assert.equal(data.checks.behavior, 'pass');
+    return data;
+  };
+  if (!useId) {
+    execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=test-local', 'commit', '-qm', 'base', '--allow-empty'], { cwd: root, env });
+    writeFileSync(join(root, 'count.mjs'), 'export const count = n => n + 1;');
+  }
+  if (!useId) {
+    writeFileSync(join(root, 'count.test.mjs'), `import test from 'node:test'; import assert from 'node:assert/strict';
+      import {count} from './count.mjs'; test('count one', () => { assert.equal(count(1), 1, '${marker}'); });`);
+    run(1);
+  }
+  writeFileSync(join(root, 'count.mjs'), useId ? 'export const count = n => Math.max(0, n);' : 'export const count = n => n;');
+  if (useId) {
+    writeFileSync(join(root, 'boundary.test.mjs'), `import {count} from './count.mjs';
+      import assert from 'node:assert/strict'; assert.equal(count(-1), 0);`);
+    execFileSync(process.execPath, ['--test', 'boundary.test.mjs'], { cwd: root, env, timeout: 15000 });
+  }
+  assert.equal(Boolean(run(0).capturedDraft), !useId);
+}
+
 test('independent recovery receipts activate a trial and the audit omits private prompts', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'learning-'));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
@@ -95,31 +127,33 @@ test('independent recovery receipts activate a trial and the audit omits private
   };
   const ctx = (...args: string[]) => invoke('context', 'craft-ctx', ...args, '--json');
   const marker = 'synthetic-private-failure';
-  const at = new Date().toISOString();
   const tmp = join(root, '.craft', 'tmp');
-  const receipt = (taskId: string, verifiedAt: string, ctxUseId?: string) => {
-    const dir = join(tmp, 'tasks', taskId);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'verify-last.json'), JSON.stringify({ at: verifiedAt,
-      taskId,
-      ctxUseId,
-      recoveredFromFailure: !ctxUseId,
-      ok: true,
-      status: 'pass',
-      antiGaming: true,
-      mutatedDuringRun: false,
-      diffHash: `held-out-${taskId}`,
-      testCommands: ['node --test'] }));
-  };
-  receipt('alpha', at);
-  writeFileSync(join(tmp, 'ctx-drafts.jsonl'), JSON.stringify({ taskId: 'alpha', at, command: 'node --test', headline: marker }));
+  const at = new Date().toISOString();
+  const folder = join(tmp, 'tasks', 'old');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'verify-last.json'), JSON.stringify({ at, taskId: 'old', diffHash: 'legacy',
+    ok: true, status: 'pass', antiGaming: true, recoveredFromFailure: true, mutatedDuringRun: false, testCommands: ['node --test'] }));
+  writeFileSync(join(tmp, 'ctx-drafts.jsonl'), JSON.stringify({ taskId: 'old', at, command: 'node --test', headline: marker }));
+  assert.equal(ctx('learn', '--task', 'old').trial, undefined);
+  recoveryCheck(root, 'alpha', marker);
   const { trial } = ctx('learn', '--task', 'alpha');
   assert.equal(trial.trustState, 'trial');
   const { useId } = ctx('use', '--task', 'beta', '--id', trial.id, '--action', 'replay');
-  receipt('beta', new Date().toISOString(), useId);
+  recoveryCheck(root, 'beta', marker, useId);
   ctx('learn', '--task', 'beta');
-  const learned = ctx('show', trial.id).entry;
+  const first = ctx('history', trial.id);
+  assert.equal(first.entry.trustState, 'active');
+  assert.equal(first.entry.hitCount, 1);
+  assert.equal(first.feedbacks.length, 1);
+  assert.equal(first.feedbacks[0].useId, useId);
+  ctx('learn', '--task', 'alpha');
+  ctx('learn', '--task', 'beta');
+  assert.equal(ctx('feedback', '--from-verify', '--task', 'beta').skipped, true);
+  const { entry: learned, feedbacks } = ctx('history', trial.id);
+  assert.equal(learned.hitCount, 1);
   assert.equal(learned.trustState, 'active');
+  assert.deepEqual(feedbacks, first.feedbacks);
+  assert.deepEqual(learned.evidenceRefs, first.entry.evidenceRefs);
   assert.ok(JSON.stringify(ctx('search', '回归验证', '--task', 'gamma')).includes(trial.id));
   const session = 'session.jsonl';
   writeFileSync(join(root, session), JSON.stringify({ type: 'USER_INPUT', text: `password=${marker}` }));
@@ -244,34 +278,14 @@ test('normal recall reconciles a repair, records one independent adoption and bl
     encoding: 'utf8',
     input: JSON.stringify({ cwd: root, prompt: '回归验证' }),
   });
-  const tmp = join(root, '.craft/tmp');
-  const receipt = (ctxUseId?: string) => {
-    const taskId = env.SC_TASK_ID!;
-    const at = new Date().toISOString();
-    const task = join(tmp, 'tasks', taskId);
-    mkdirSync(task, { recursive: true });
-    writeFileSync(join(task, 'verify-last.json'), JSON.stringify({ taskId,
-      at,
-      ctxUseId,
-      recoveredFromFailure: !ctxUseId,
-      ok: true,
-      status: 'pass',
-      antiGaming: true,
-      mutatedDuringRun: false,
-      diffHash: 'fixture-' + taskId,
-      testCommands: ['node --test'] }));
-    return at;
-  };
-  const at = receipt();
-  writeFileSync(join(tmp, 'ctx-drafts.jsonl'), JSON.stringify({
-    taskId: 'repair', at, headline: 'private-probe', command: 'node --test',
-  }));
+  recoveryCheck(root, env.SC_TASK_ID!, 'private-probe');
   assert.doesNotMatch(recall(), /private-probe/u);
   assert.equal(ctx('reconcile', '--task', 'repair').capture, 'unchanged');
   const trial = ctx('search', '回归验证').items[0].entry;
   assert.equal(trial.trustState, 'trial');
   env.SC_TASK_ID = 'adoption';
-  receipt(ctx('use', '--task', 'adoption', '--id', trial.id, '--action', 'check').useId);
+  const { useId } = ctx('use', '--task', 'adoption', '--id', trial.id, '--action', 'check');
+  recoveryCheck(root, env.SC_TASK_ID, 'private-probe', useId);
   recall();
   recall();
   assert.equal(ctx('show', trial.id).entry.hitCount, 1);

@@ -37,8 +37,8 @@ function fixture(t: TestContext, installed: string[]) {
     assert.equal(result.status, expected, tool + result.stderr + result.stdout);
     return result.stdout;
   };
-  const plan = () => JSON.parse(invoke('super-code', 'craft-classify', [
-    '--gate', 'plan', '--approve-plan', '--files', 'calc.mjs,calc.test.mjs',
+  const plan = (files = 'calc.mjs,calc.test.mjs') => JSON.parse(invoke('super-code', 'craft-classify', [
+    '--gate', 'plan', '--approve-plan', '--files', files,
     '--task-id', env.SC_TASK_ID, '--acceptance', 'price', '--json',
   ]));
   const run = () => JSON.parse(invoke('super-code', 'craft-delivery', ['run', '--json']));
@@ -59,6 +59,38 @@ function fixture(t: TestContext, installed: string[]) {
     return run();
   };
   return { home, cwd, env, bin, git, write, invoke, plan, run, passPreImplementationStages };
+}
+
+function failedPriceCheck(t: TestContext) {
+  const { invoke, write, env, cwd, plan } = fixture(t, ['super-code', 'context', 'datasec']);
+  const ctx = (...args: string[]) => JSON.parse(invoke('context', 'craft-ctx', [...args, '--json']));
+  const verify = (file: string, exit: 0 | 1, useId?: string) => {
+    const result = JSON.parse(invoke('super-code', 'craft-verify', [
+      '--mode', 'test', '--cmd', `node --test ${file}`, '--anti-gaming', '--task-id', env.SC_TASK_ID, '--json',
+      ...(useId ? ['--ctx-use-id', useId] : []),
+    ], '', exit));
+    if (exit === 0) assert.equal(result.checks.behavior, 'pass', result.text);
+    else assert.match(result.text, /AssertionError|ERR_ASSERTION/u);
+    return result;
+  };
+  const files = 'calc.mjs,calc.test.mjs,zero.test.mjs';
+  plan(files);
+  write('zero.test.mjs', "import {price} from './calc.mjs'; import assert from 'node:assert'; assert.equal(price(0), 0);");
+  write('calc.mjs', 'export function price(quantity = 1) { return 2 * quantity; }');
+  verify('calc.test.mjs', 1);
+  const repair = () => {
+    write('calc.mjs', 'export function price(quantity = 1) { return quantity; }');
+    const result = verify('calc.test.mjs', 0);
+    assert.equal(result.capturedDraft?.command, 'node --test calc.test.mjs');
+  };
+  const adopt = (id: string) => {
+    env.SC_TASK_ID = 'second';
+    plan(files);
+    const { useId } = ctx('use', '--task', env.SC_TASK_ID, '--id', id, '--action', 'recheck');
+    assert.match(useId, /\S/u);
+    return useId;
+  };
+  return { invoke, write, cwd, ctx, verify, repair, adopt };
 }
 
 test('standalone delivery plans tests and accepts only current scoped provider observations', (t) => {
@@ -172,31 +204,56 @@ test('Codebase and Context both observe a changed source without invalidating un
   assert.equal(result.derived, 1);
 });
 
+test('a passing zero-quantity test cannot recover a failed unit price check', (t) => {
+  const { ctx, verify, repair } = failedPriceCheck(t);
+  const other = verify('zero.test.mjs', 0);
+  const learn = () => ctx('learn', '--task', 'first').trial;
+  assert.deepEqual({ draft: !!other.capturedDraft, trial: !!learn() }, { draft: false, trial: false });
+  assert.deepEqual(ctx('search', '回归验证').items, []);
+  repair();
+  const trial = learn();
+  assert.equal(trial?.trustState, 'trial');
+  learn();
+  assert.deepEqual(ctx('search', '回归验证').items.map(({ entry }: { entry: { id: string } }) => entry.id), [trial.id]);
+});
+
+test('a new task ID alone cannot promote the original recovery', (t) => {
+  const { ctx, verify, repair, adopt } = failedPriceCheck(t);
+  repair();
+  const { trial } = ctx('learn', '--task', 'first');
+  assert.equal(trial?.trustState, 'trial');
+  verify('calc.test.mjs', 0, adopt(trial.id));
+  ctx('feedback', '--from-verify', '--task', 'second');
+  const history = ctx('history', trial.id);
+  assert.equal(history.entry.trustState, 'trial');
+  assert.equal(history.entry.hitCount, 0);
+  assert.deepEqual(history.feedbacks, []);
+});
+
 test('real verification and recovery feed a trial, independent adoption and bounded feedback', (t) => {
-  const { invoke, write, env, cwd, plan } = fixture(t, ['super-code', 'context', 'datasec']);
-  const ctx = (...args: string[]) => JSON.parse(invoke('context', 'craft-ctx', [...args, '--json']));
-  const verify = (exit: number, ...extra: string[]) => invoke('super-code', 'craft-verify', [
-    '--mode', 'test', '--cmd', 'node --test calc.test.mjs', '--anti-gaming', '--task-id', env.SC_TASK_ID, ...extra,
-  ], '', exit);
+  const { invoke, write, cwd, ctx, verify, repair, adopt } = failedPriceCheck(t);
   const recall = () => invoke('context', 'craft-ctx-hook', ['codex'],
     JSON.stringify({ cwd, hook_event_name: 'UserPromptSubmit', prompt: '回归验证' }));
-  plan();
-  write('calc.mjs', 'export function price() { return 2; }');
-  verify(1);
-  write('calc.mjs', 'export function price() { return 1; } // repaired');
-  verify(0);
+  repair();
   recall();
   const trial = ctx('search', '回归验证').items[0].entry;
   assert.equal(trial.trustState, 'trial');
-  env.SC_TASK_ID = 'second';
-  plan();
-  const { useId } = ctx('use', '--task', 'second', '--id', trial.id, '--action', 'recheck');
-  verify(0, '--ctx-use-id', useId);
+  const useId = adopt(trial.id);
+  write('calc.mjs', 'export function price(quantity = 1) { return Math.max(0, quantity); }');
+  // The negative-quantity check is new evidence; the original price check stays byte-for-byte identical.
+  appendFileSync(join(cwd, 'zero.test.mjs'), '\nassert.equal(price(-2), 0);\n');
+  verify('zero.test.mjs', 0, useId);
+  assert.equal(ctx('feedback', '--from-verify', '--task', 'second').skipped, true);
+  assert.equal(ctx('show', trial.id).entry.trustState, 'trial');
+  verify('calc.test.mjs', 0, useId);
   recall();
   recall();
-  const learned = ctx('show', trial.id).entry;
+  assert.equal(ctx('feedback', '--from-verify', '--task', 'second').skipped, true);
+  const { entry: learned, feedbacks } = ctx('history', trial.id);
   assert.equal(learned.hitCount, 1);
   assert.equal(learned.trustState, 'active');
+  assert.equal(feedbacks.length, 1);
+  assert.equal(feedbacks[0].useId, useId);
   for (const target of ['context', 'evaluation', 'handoff', 'subagent']) {
     const decision = invoke('datasec', 'hook', ['flow', target], JSON.stringify(learned), 0);
     assert.equal(JSON.parse(decision).decision, 'clear');
