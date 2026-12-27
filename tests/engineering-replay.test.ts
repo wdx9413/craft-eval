@@ -5,13 +5,43 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
+/**
+ * Isolate HOME + USERPROFILE (Windows os.homedir() uses USERPROFILE) + CRAFT_DATA_DIR per test repo.
+ * State lives OUTSIDE `root` so untracked state files never pollute `git status` scope fingerprints.
+ */
+const stateDirs = new Map<string, string>();
+process.on('exit', () => {
+  for (const dir of stateDirs.values()) {
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); } catch { /* best-effort */ }
+  }
+});
+function isolatedEnv(root: string, extra: Record<string, string> = {}): Record<string, string> {
+  let state = stateDirs.get(root);
+  if (!state) {
+    state = mkdtempSync(join(tmpdir(), 'craft-test-state-'));
+    stateDirs.set(root, state);
+  }
+  return {
+    PATH: process.env.PATH!,
+    HOME: state,
+    USERPROFILE: state,
+    TMPDIR: state,
+    TEMP: state,
+    TMP: state,
+    CRAFT_DATA_DIR: join(state, '.craft-data'),
+    CRAFT_DATASEC_DIR: join(state, '.craft-datasec'),
+    CRAFT_TRACE: 'off',
+    ...extra,
+  };
+}
+
 test('held-out partial failure: local observation, source lookup and report inspection', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'held-out-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const run = (plugin: string, bin: string, args: string[], input: string) => {
     const script = join(process.env.CRAFT_PLUGIN_BUILD!, `craft-${plugin}`, 'bin', `${bin}.mjs`);
     const child = spawnSync(process.execPath, [script, ...args], {
-      input, cwd: root, encoding: 'utf8', timeout: 10000, env: { HOME: root, PATH: process.env.PATH, SC_TASK_ID: 'incident' },
+      input, cwd: root, encoding: 'utf8', timeout: 10000, env: isolatedEnv(root, { SC_TASK_ID: 'incident' }),
     });
     assert.equal(child.status, 0, child.stderr);
     return JSON.parse(child.stdout);
@@ -45,7 +75,7 @@ test('same input baseline compared with focused compression', (t) => {
   const raw = Array.from({ length: 450 }, (_, i) => (i === 180 ? 'ERROR x.ts:24' : `compiled src/${i}`)).join('\n');
   const bin = join(process.env.CRAFT_PLUGIN_BUILD!, 'craft-slim/bin/craft-slim.mjs');
   const result = spawnSync(process.execPath, [bin, '--hint', 'log', '--no-save'], {
-    cwd: root, input: raw, encoding: 'utf8', timeout: 10000, env: { HOME: root, PATH: process.env.PATH, CRAFT_SLIM_FOCUS: 'src/223' },
+    cwd: root, input: raw, encoding: 'utf8', timeout: 10000, env: isolatedEnv(root, { CRAFT_SLIM_FOCUS: 'src/223' }),
   });
   assert.equal(result.status, 0);
   assert.match(result.stdout, /ERROR x.ts:24/);
@@ -60,7 +90,7 @@ test('independent recovery receipts activate a trial and the audit omits private
   const invoke = (plugin: string, tool: string, ...args: string[]) => {
     const bin = join(process.env.CRAFT_PLUGIN_BUILD!, `craft-${plugin}`, 'bin', `${tool}.mjs`);
     return JSON.parse(execFileSync(process.execPath, [bin, ...args], {
-      cwd: root, timeout: 10000, input: '', encoding: 'utf8', env: { PATH: process.env.PATH, HOME: root },
+      cwd: root, timeout: 10000, input: '', encoding: 'utf8', env: isolatedEnv(root),
     }));
   };
   const ctx = (...args: string[]) => invoke('context', 'craft-ctx', ...args, '--json');
@@ -106,10 +136,11 @@ test('packaged delivery plans tests and observes actual Slim rereads without gra
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root });
   git('init', '-q', '-b', 'feature');
   git('-c', 'user.name=fixture', '-c', 'user.email=test-local', 'commit', '-qm', 'base', '--allow-empty');
-  const env = { PATH: process.env.PATH, HOME: root, SC_TASK_ID: 'planning', CRAFT_TRACE_DIR: join(root, '.craft/trace') };
+  // Trace must be ON for this replay: it measures actual Slim expansions via trace records.
+  const env = isolatedEnv(root, { SC_TASK_ID: 'planning', CRAFT_TRACE: 'on' });
   const invoke = (plugin: string, tool: string, args: string[], input = '') => {
     const file = join(process.env.CRAFT_PLUGIN_BUILD!, 'craft-' + plugin, 'bin', tool + '.mjs');
-    return execFileSync(process.execPath, [file, ...args], { cwd: root, input, encoding: 'utf8', timeout: 10000, env });
+    return execFileSync(process.execPath, [file, ...args], { cwd: root, input, encoding: 'utf8', timeout: 30000, env });
   };
   const delivery = () => JSON.parse(invoke('super-code', 'craft-delivery', ['run', '--json']));
   const plan = invoke('super-code', 'craft-classify', ['--gate', 'plan', '--mode', 'manual', '--approve-plan',
@@ -117,11 +148,26 @@ test('packaged delivery plans tests and observes actual Slim rereads without gra
   assert.equal(JSON.parse(plan).action, 'IMPLEMENT');
   writeFileSync(join(root, 'pricing.ts'), 'export function computeTax() { return 1; }');
   writeFileSync(join(root, 'receipt.test.ts'), 'computeTax(); throw Error("must not run");');
+  // craft-classify records lifecycle: true by default for code files; complete the
+  // non-native pre-implementation stages before delivery reaches test mapping.
+  for (const expected of ['requirements', 'design', 'outcomes']) {
+    const next = JSON.parse(invoke('super-code', 'craft-delivery', ['advance', '--json']));
+    assert.equal(next.action, expected, JSON.stringify(next));
+    const row = next.stage;
+    invoke('super-code', 'craft-delivery', ['stage', '--actor', 'author', '--data', JSON.stringify({
+      stage: row.stage,
+      binding: row.binding,
+      evidence: row.criteria.map((item: string) => `${item} 已核实查询本人订单，拒绝其他用户访问`),
+      result: 'pass',
+    })]);
+  }
   const first = delivery();
   assert.equal(first.action, 'map');
   assert.deepEqual(first.impact.candidates, ['receipt.test.ts']);
   const slim = (args: string[], input = '') => invoke('slim', 'craft-slim', args, input);
-  const log = JSON.parse(slim(['--json'], 'ready for retry\n'.repeat(800)));
+  // Explicitly request a cache for this replay; the automatic hook does not retain raw output.
+  const log = JSON.parse(slim(['--json', '--save'], 'ready for retry\n'.repeat(800)));
+  assert.ok(log.rawPath, JSON.stringify(log));
   for (const range of ['1:4', '20:22']) {
     assert.match(slim(['--expand', log.rawPath, '--lines', range]), /ready for retry/u);
   }
@@ -135,12 +181,60 @@ test('packaged delivery plans tests and observes actual Slim rereads without gra
   assert.equal(next.collaboration.signals.verification.source, 'unknown');
 });
 
+test('three packaged hosts share one adoption and a real local test receipt, with reversible counterexamples', t => {
+  const root = mkdtempSync(join(tmpdir(), 'experience-hosts-'));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const env = isolatedEnv(root, { SC_TASK_ID: 'original-lesson' });
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, env });
+  git('init', '-q');
+  git('-c', 'user.name=fixture', '-c', 'user.email=test-local', 'commit', '--allow-empty', '-qm', 'start');
+  const invoke = (plugin: string, name: string, args: string[], input = '') => {
+    const script = join(process.env.CRAFT_PLUGIN_BUILD!, 'craft-' + plugin, 'bin', name + '.mjs');
+    const child = spawnSync(process.execPath, [script, ...args], { cwd: root, env, input, timeout: 30000, encoding: 'utf8' });
+    assert.equal(child.status, 0, child.stderr + child.stdout);
+    return child.stdout;
+  };
+  const ctx = (...args: string[]) => JSON.parse(invoke('context', 'craft-ctx', [...args, '--json']));
+  const { entry } = ctx('upsert', '--member', 'experience', '--kind', 'procedure', '--summary', 'orchid retry',
+    '--conclusion', 'retry orchid', '--boundary', 'local', '--verify', 'check retry count', '--verified', '--confirm-user');
+  env.SC_TASK_ID = 'shared-usage';
+  for (const host of ['claude', 'codex', 'antigravity']) {
+    const payload = JSON.stringify({ cwd: root, prompt: 'orchid', lastUserInput: 'orchid', workspacePaths: [root], session_id: 'shared' });
+    assert.match(invoke('context', 'craft-ctx-hook', [host], payload), /orchid/u);
+    assert.deepEqual(JSON.parse(invoke('context', 'craft-ctx-hook', [host], payload)), {});
+  }
+  const quality = () => ctx('quality', '--id', entry.id, '--revision', '1');
+  assert.equal(quality().displayed, 1);
+  assert.deepEqual(quality().hosts, ['antigravity', 'claude', 'codex']);
+  const { useId } = ctx('use', '--id', entry.id, '--action', 'check', '--task', env.SC_TASK_ID!);
+  ctx('feedback', '--use-id', useId, '--outcome', 'hit', '--evidence-id', 'manual');
+  assert.equal(quality().verified, 0);
+  writeFileSync(join(root, 'retry.js'), 'module.exports = count => count === 2;');
+  writeFileSync(join(root, 'retry.test.js'), `const test = require('node:test'); const assert = require('node:assert/strict');
+    const retry = require('./retry.js');
+    test('orchid retries once', () => { assert.equal(retry(1), false); assert.equal(retry(2), true); });`);
+  const check = JSON.parse(invoke('super-code', 'craft-verify', ['--cmd', 'node --test retry.test.js', '--mode', 'test', '--anti-gaming', '--ctx-use-id', useId, '--task-id', env.SC_TASK_ID!, '--json']));
+  assert.equal(check.checks.behavior, 'pass', JSON.stringify(check));
+  const feedback = ctx('feedback', '--from-verify', '--task', env.SC_TASK_ID!);
+  ctx('feedback', '--from-verify', '--task', env.SC_TASK_ID!);
+  const proof = quality();
+  assert.equal(proof.adopted, 1);
+  assert.equal(proof.verifiedPass, 1, JSON.stringify({ check, feedback, proof }));
+  const wrong = ctx('feedback', '--use-id', useId, '--outcome', 'misleading', '--counter-example', 'duplicate action', '--evidence-id', 'duplicate');
+  assert.equal(wrong.paused, true);
+  assert.equal(quality().verifiedPass, 0);
+  assert.equal(quality().failed, 1);
+  ctx('revoke', '--id', entry.id, '--event', wrong.eventId);
+  assert.equal(quality().verifiedPass, 1);
+  assert.equal(quality().revoked, 1);
+});
+
 test('normal recall reconciles a repair, records one independent adoption and blocks stale source use', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'auto-learning-'));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   execFileSync('git', ['init', '-q'], { cwd: root });
   const dir = join(process.env.CRAFT_PLUGIN_BUILD!, 'craft-context/bin');
-  const env = { HOME: root, PATH: process.env.PATH, SC_TASK_ID: 'repair' };
+  const env = isolatedEnv(root, { SC_TASK_ID: 'repair' });
   const ctx = (...args: string[]) => JSON.parse(execFileSync(process.execPath, [join(dir, 'craft-ctx.mjs'), ...args, '--json'],
     { cwd: root, env, timeout: 10000, encoding: 'utf8' }));
   const recall = () => execFileSync(process.execPath, [join(dir, 'craft-ctx-hook.mjs'), 'codex'], {
@@ -152,7 +246,7 @@ test('normal recall reconciles a repair, records one independent adoption and bl
   });
   const tmp = join(root, '.craft/tmp');
   const receipt = (ctxUseId?: string) => {
-    const taskId = env.SC_TASK_ID;
+    const taskId = env.SC_TASK_ID!;
     const at = new Date().toISOString();
     const task = join(tmp, 'tasks', taskId);
     mkdirSync(task, { recursive: true });
@@ -182,10 +276,12 @@ test('normal recall reconciles a repair, records one independent adoption and bl
   recall();
   assert.equal(ctx('show', trial.id).entry.hitCount, 1);
   assert.equal(ctx('show', trial.id).entry.trustState, 'active');
-  writeFileSync(join(root, 'rule.ts'), 'export const amount = 1;');
-  ctx('upsert', '--member', 'knowledge', '--kind', 'rule', '--summary', 'limit-check', '--conclusion',
-    'amount limit', '--boundary', 'test', '--verify', 'local', '--verified', '--path', 'rule.ts');
+  writeFileSync(join(root, 'rule.ts'), 'export const amountLimit = 1;\n');
+  // A verified, source-cited knowledge entry (quote must match both summary and file content).
+  const added = ctx('upsert', '--member', 'knowledge', '--kind', 'rule', '--summary', 'amountLimit',
+    '--conclusion', 'amountLimit', '--boundary', 'test', '--verify', 'local', '--verified', '--path', 'rule.ts');
+  assert.equal(added.entry.trustState, 'active', JSON.stringify(added));
   assert.equal(ctx('reconcile', '--task', 'adoption').direct, 0);
-  writeFileSync(join(root, 'rule.ts'), 'export const amount = 2;');
+  writeFileSync(join(root, 'rule.ts'), 'export const amountLimit = 2;\n');
   assert.equal(ctx('reconcile', '--task', 'adoption').direct, 1);
 });

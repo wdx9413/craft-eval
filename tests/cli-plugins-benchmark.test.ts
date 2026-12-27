@@ -11,12 +11,21 @@ const CRAFT_CB = path.join(build, 'craft-codebase/bin/craft-cb.mjs');
 const CRAFT_VERIFY = path.join(build, 'craft-super-code/bin/craft-verify.mjs');
 const CRAFT_CTX = path.join(build, 'craft-context/bin/craft-ctx.mjs');
 
+let stateHome = '';
+
 function runNode(scriptPath: string, args: string[], cwd: string): { status: number; stdout: string; stderr: string } {
   const res = spawnSync(process.execPath, [scriptPath, ...args], {
     cwd,
     encoding: "utf8",
     timeout: 15_000,
-    env: { PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_GLOBAL: '/dev/null' },
+    env: {
+      PATH: process.env.PATH,
+      HOME: stateHome,
+      USERPROFILE: stateHome,
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      CRAFT_DATA_DIR: path.join(stateHome, 'craft-data'),
+      CRAFT_TRACE: 'off',
+    },
   });
   return { status: res.status ?? 1, stdout: res.stdout || "", stderr: res.stderr || "" };
 }
@@ -24,6 +33,7 @@ function runNode(scriptPath: string, args: string[], cwd: string): { status: num
 test("Paired CLI Plugin Benchmark: craft-cb token savings, craft-verify dehydration & circuit breaker, craft-ctx redlines & stale decay", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "craft-eval-cli-bench-"));
   const globalCtx = fs.mkdtempSync(path.join(os.tmpdir(), "craft-eval-ctx-global-"));
+  stateHome = fs.mkdtempSync(path.join(os.tmpdir(), "craft-eval-state-home-"));
   try {
     // 1. craft-cb paired benchmark: outline + slice vs full large Java file
     fs.mkdirSync(path.join(tmp, "src", "service"), { recursive: true });
@@ -62,7 +72,9 @@ test("Paired CLI Plugin Benchmark: craft-cb token savings, craft-verify dehydrat
     assert.equal(v1.status, 1);
     assert.ok(v1.stdout.split("\n").length <= 38);
     assert.match(v1.stdout, /BigOrderService\.java:185/);
-    assert.match(v1.stdout, /full_log: \.craft\/tmp\/verify-/);
+    // Zero-litter: full logs live under the runtime tmp dir (~/.craft_data/.../tmp), never `<repo>/.craft/tmp`.
+    assert.match(v1.stdout, /full_log: .*[/\\]tmp[/\\]verify-/u);
+    assert.equal(fs.existsSync(path.join(tmp, '.craft')), false, 'craft-verify must not create .craft in repo');
     runNode(CRAFT_VERIFY, ["--root", tmp, "--cmd", `node "${noisyFailScript}"`, "--no-anti-gaming"], tmp);
     const v3 = runNode(CRAFT_VERIFY, ["--root", tmp, "--cmd", `node "${noisyFailScript}"`, "--no-anti-gaming"], tmp);
     assert.equal(v3.status, 3);
@@ -73,7 +85,7 @@ test("Paired CLI Plugin Benchmark: craft-cb token savings, craft-verify dehydrat
       "upsert", "--root", tmp, "--global-dir", globalCtx,
       "--member", "knowledge", "--kind", "fact", "--scope", "team", "--scope-tag", "repo/bench",
       "--tags", "schema", "--summary", "表 orders 包含 id 字段",
-      "--conclusion", "表 orders 包含 id 字段", "--boundary", "全仓", "--verify", "读代码", "--verified",
+      "--conclusion", "表 orders 包含 id 字段", "--boundary", "全仓", "--verify", "读代码", "--verified", "--confirm-share",
     ], tmp);
     assert.equal(badStatic.status, 1);
 
@@ -96,5 +108,6 @@ test("Paired CLI Plugin Benchmark: craft-cb token savings, craft-verify dehydrat
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
     fs.rmSync(globalCtx, { recursive: true, force: true });
+    fs.rmSync(stateHome, { recursive: true, force: true, maxRetries: 5 });
   }
 });

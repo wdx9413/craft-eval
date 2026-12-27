@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { execFileSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { checkPluginTree } from '../src/plugin-tree.js';
+import { hosts, plugins } from '../src/host-protocol.js';
+
+test('Git delivery compares committed catalogs and bytes even when a checkout looks complete', t => {
+  const tmp = mkdtempSync(path.join(tmpdir(), 'git-delivery-'));
+  t.after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 4 }));
+  const build = path.join(tmp, 'build');
+  const root = path.join(tmp, 'market');
+  mkdirSync(root);
+  const git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=fixture', '-c', 'user.email=test-local', '-c', 'core.autocrlf=false', '-c', 'commit.gpgSign=false', ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q');
+  const check = () => checkPluginTree(root, build);
+  const save = () => { git('add', '.'); git('commit', '-qm', 'fixture'); };
+  const catalog = (dir: string, valid = true, source = 'local') => {
+    mkdirSync(path.join(root, dir), { recursive: true });
+    writeFileSync(path.join(root, dir, 'marketplace.json'), JSON.stringify({ plugins: plugins.map(short => {
+      const name = `craft-${short}`;
+      const local = valid ? `./plugins/${name}` : '../outside';
+      return { name, source: dir === '.claude-plugin' ? local : { source, path: local } };
+    }) }));
+  };
+  catalog('.claude-plugin');
+  save();
+  assert.throws(check, /Missing committed catalog/);
+  catalog('.agents/plugins', false);
+  save();
+  assert.throws(check, /Incorrect Git source/);
+  catalog('.agents/plugins', true, 'remote');
+  save();
+  assert.throws(check, /Incorrect Git source/);
+  catalog('.agents/plugins');
+  for (const short of plugins) for (const host of hosts) {
+    const name = `craft-${short}`;
+    const dir = path.join(build, name, `.${host}-plugin`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'plugin.json'), JSON.stringify({ name }));
+  }
+  cpSync(build, path.join(root, 'plugins'), { recursive: true });
+  save();
+  const ok = check();
+  assert.equal(ok.files, 18);
+  assert.equal(ok.commit, git('rev-parse', 'HEAD'));
+  assert.equal(ok.installed, false);
+  assert.throws(() => checkPluginTree(path.join(root, 'plugins'), build), /repository root/);
+  const resource = 'craft-context/required.js';
+  for (const dir of [build, path.join(root, 'plugins')]) writeFileSync(path.join(dir, resource), 'required');
+  assert.throws(check, /Missing or different/);
+  save();
+  assert.equal(check().files, 19);
+  writeFileSync(path.join(root, 'plugins/orphan'), 'extra');
+  save();
+  assert.throws(check, /Unexpected committed/);
+  const manifest = 'craft-usage/.claude-plugin/plugin.json';
+  for (const dir of [build, path.join(root, 'plugins')]) writeFileSync(path.join(dir, manifest), '{"name":"foreign"}');
+  save();
+  assert.throws(check, /Unexpected plugin identity/);
+  symlinkSync(root, path.join(build, 'craft-context/linked'), 'junction');
+  assert.throws(check, /Unexpected build link/);
+  const alias = path.join(tmp, 'alias');
+  mkdirSync(alias);
+  symlinkSync(root, path.join(alias, 'craft-codebase'), 'junction');
+  assert.throws(() => checkPluginTree(root, alias), /Unexpected build path/);
+  const oid = git('rev-parse', 'HEAD:plugins/orphan');
+  git('update-index', '--add', '--cacheinfo', `120000,${oid},plugins/link`);
+  git('commit', '-qm', 'linked artifact');
+  assert.throws(check, /Unexpected Git object/);
+});

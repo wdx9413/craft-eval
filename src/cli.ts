@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { auditSuiteFiles, coverageSuiteFiles } from './audit.js';
 import { diffSuites } from './suite-diff.js';
 import { attributeRun } from './attribution.js';
-import { compareRuns, loadSuite, reportRun, rescoreScripts, runSuite, type Comparison } from './evaluation.js';
+import { compareRuns, loadSuite, reportRun, rescoreScripts, runSuite, type Comparison, type IndependentVerification } from './evaluation.js';
 import { runExperiment } from './experiment.js';
 import { loadScenario, runScenario, scenarioCases } from './scenario.js';
 import { writeHtmlReport } from './report-html.js';
@@ -127,7 +127,8 @@ commands:
   engineering-probes <directory> <daily|reserved> [answers.json]
   paired-host <observations.jsonl> [manifest.json]
   paired-rounds <manifest.json> <round.jsonl> <round.jsonl> <round.jsonl> ...
-  compare <baseline> <candidate> [--require-gain]
+  compare <baseline> <candidate> [--output <file>] [--require-gain]
+    Local files provide diagnostics only. --require-gain requires independent verification.
   analyze <run_dir>
   report-html <run_dir> --output <file> [--comparison <comparison.json>] [--mutation <mutation-report.json>]
   experiment <manifest> --workspace <dir> --output <dir>
@@ -136,7 +137,7 @@ commands:
   context-audit <context-pack.json> <expectations.json>
   scenario <scenario> [<subject> <runtime>] --workspace <dir> --output <dir> [--resume-after <step>]`;
 
-export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
+export async function main(argv: string[] = process.argv.slice(2), verification?: IndependentVerification): Promise<number> {
   let parsed: { command: string; positional: string[]; options: Options };
   try {
     parsed = parse(argv);
@@ -221,7 +222,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       result = { run_dir: next, report: await reportRun(next) };
     } else if (command === 'compare') {
       requireArgs(positional, 2, USAGE);
-      result = await compareRuns(positional[0]!, positional[1]!);
+      result = await compareRuns(positional[0]!, positional[1]!, undefined, verification);
       // The comparison is an artefact other tools (HTML report, archives)
       // consume, so it can be written next to the runs it describes. It is
       // written before the gate is applied: a refused gain still needs its

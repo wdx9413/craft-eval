@@ -4,120 +4,122 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { contact, hosts as allHosts, plugins as names, groups, replayPreToolUse } from '../../src/host-protocol.ts';
+import { checkPluginTree } from '../../src/plugin-tree.ts';
 
 const build = process.env.CRAFT_PLUGIN_BUILD;
 const market = process.env.CRAFT_MARKETPLACE;
-assert.ok(build && market && path.isAbsolute(build) && path.isAbsolute(market),
-  'Set absolute CRAFT_PLUGIN_BUILD and CRAFT_MARKETPLACE paths');
-const release = JSON.parse(fs.readFileSync(path.join(market, 'release.json'), 'utf8'));
-const { sourceProvenance } = await import('../../../craft-marketplace/scripts/source-provenance.mjs');
-for (const name of ['craft-common', 'craft-capability']) {
-  const repo = path.resolve(build, '../../..', name);
-  const source = sourceProvenance(repo, release.version);
-  const recorded = release.build_inputs.find((item) => item.name === name);
-  assert.equal(recorded.commit, source.source_commit);
-  assert.equal(recorded.snapshot, source.source_tree_digest);
-}
-const names = ['codebase', 'context', 'datasec', 'slim', 'super-code', 'usage'];
+assert.ok(build && path.isAbsolute(build), 'Set absolute CRAFT_PLUGIN_BUILD path');
+assert.ok(!market || path.isAbsolute(market), 'Expected absolute CRAFT_MARKETPLACE path');
 const selected = new Set(process.argv.slice(2));
-const hosts = ['claude', 'codex', 'antigravity'].filter(host => !selected.size || selected.has(host));
+const hosts = allHosts.filter(host => !selected.size || selected.has(host));
 assert.ok(!selected.size || selected.size === hosts.length, 'Unknown host selection');
-const groups = [[], ...names.map((n) => [n]), ['context', 'super-code'], ['super-code', 'slim', 'datasec'],
-  ['context', 'codebase', 'usage'], names, [...names].reverse(), ...names.map((missing) => names.filter((name) => name !== missing))];
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'craft-matrix-'));
-const report = { version: release.version, node: process.version, model: null, runtime: 'local-replay', rows: [] };
 const pkg = (root, name) => path.join(root, `craft-${name}`);
+const versionOf = file => JSON.parse(fs.readFileSync(file, 'utf8')).version;
+const version = versionOf(path.join(pkg(build, names[0]), '.claude-plugin/plugin.json'));
+assert.match(version, /^\d+\.\d+\.\d+$/u);
+const release = market && JSON.parse(fs.readFileSync(path.join(market, 'release.json'), 'utf8'));
+if (market) {
+  assert.equal(release.version, version);
+  const { sourceProvenance } = await import('../../../craft-marketplace/scripts/source-provenance.mjs');
+  for (const name of ['craft-common', 'craft-capability']) {
+    const source = sourceProvenance(path.resolve(build, '../../..', name), version);
+    const recorded = release.build_inputs.find(item => item.name === name);
+    assert.equal(recorded.commit, source.source_commit);
+    assert.equal(recorded.snapshot, source.source_tree_digest);
+  }
+  assert.equal(versionOf(path.resolve(build, '../../package.json')), version);
+  for (const dir of ['.agents/plugins', '.claude-plugin']) {
+    assert.equal(versionOf(path.join(market, dir, 'marketplace.json')), version);
+  }
+}
+const report = { version, node: process.version, model: null, runtime: 'local-replay', native: 'unverified',
+  marketplace: market ? 'matched' : 'unchecked', causal: false, payloadDigests: {}, rows: [] };
 function digest(root) {
   const hash = createHash('sha256');
-  for (const file of fs.readdirSync(root, { recursive: true }).sort()) {
+  assert.ok(fs.lstatSync(root).isDirectory());
+  for (const file of fs.readdirSync(root, { recursive: true }).map(f => f.split(path.sep).join('/')).sort()) {
     const full = path.join(root, file);
     const stat = fs.lstatSync(full);
     if (stat.isDirectory()) continue;
     assert.ok(stat.isFile());
-    hash.update(file.split(path.sep).join('/')).update('\0').update(fs.readFileSync(full));
+    hash.update(file).update('\0').update(fs.readFileSync(full));
   }
   return hash.digest('hex');
 }
 function run(name, file, args, input, cwd) {
   const child = spawnSync(process.execPath, [path.join(pkg(build, name), 'bin', `${file}.mjs`), ...args], {
-    cwd, input, encoding: 'utf8', timeout: 10000, env: { PATH: process.env.PATH, HOME: cwd, TMPDIR: cwd },
+    cwd, input, encoding: 'utf8', timeout: 10000, windowsHide: true,
+    env: {
+      PATH: process.env.PATH,
+      HOME: cwd, USERPROFILE: cwd, TMPDIR: cwd, TMP: cwd, TEMP: cwd,
+      CRAFT_DATA_DIR: path.join(cwd, '.craft-data'),
+      CRAFT_DATASEC_DIR: path.join(cwd, '.craft-datasec'),
+      CRAFT_TRACE: 'off',
+    },
   });
   assert.equal(child.status, 0, `${name}/${file} failed`);
   return JSON.parse(child.stdout);
 }
-try {
-  const versionOf = (file) => JSON.parse(fs.readFileSync(file, 'utf8')).version;
-  assert.match(release.version, /^\d+\.\d+\.\d+$/u);
-  assert.equal(release.version, versionOf(path.resolve(build, '../../package.json')));
-  for (const dir of ['.agents/plugins', '.claude-plugin']) {
-    assert.equal(versionOf(path.join(market, dir, 'marketplace.json')), release.version);
+
+function checkOtherEvents(host, cwd) {
+  const hook = (event, data) => run('datasec', 'hook', [host, event], JSON.stringify(data), cwd);
+  if (host === 'antigravity') {
+    assert.deepEqual(hook('PreInvocation', { lastUserInput: contact }), {});
+    assert.deepEqual(hook('PostToolUse', { toolResult: { error: contact } }), {});
+    return;
   }
-  for (const name of names) {
-    for (const host of ['claude', 'codex', 'antigravity']) {
-      const file = path.join(pkg(build, name), `.${host}-plugin`, 'plugin.json');
-      assert.equal(versionOf(file), release.version);
-    }
+  const base = { cwd, session_id: 'fixture' };
+  assert.deepEqual(hook('UserPromptSubmit', { ...base, hook_event_name: 'UserPromptSubmit', prompt: contact }), {});
+  const post = hook('PostToolUse', { ...base, hook_event_name: 'PostToolUse', tool_response: contact });
+  if (host === 'claude') {
+    assert.notEqual(hook('PostToolUseFailure', { error: contact }).continue, false);
+    assert.ok(post.hookSpecificOutput?.updatedToolOutput !== undefined);
+  } else {
+    assert.equal(post.decision, 'block');
+    assert.equal(typeof post.reason, 'string');
+    assert.match(post.reason, /f\*+@example\.invalid/u);
+  }
+  assert.ok(!JSON.stringify(post).includes(contact));
+  assert.equal(post.hookSpecificOutput?.permissionDecision, undefined);
+}
+
+for (const name of names) {
+  const root = pkg(build, name);
+  report.payloadDigests[name] = digest(root);
+  for (const host of allHosts) assert.equal(versionOf(path.join(root, `.${host}-plugin`, 'plugin.json')), version);
+  if (market) {
     const expected = release.cli_plugins[`craft-${name}`].payload_digest;
-    assert.equal(digest(pkg(build, name)), expected);
+    assert.equal(report.payloadDigests[name], expected);
     assert.equal(digest(pkg(path.join(market, 'plugins'), name)), expected);
   }
+}
+const candidate = process.env.CRAFT_PLUGIN_GIT;
+if (candidate) {
+  assert.ok(path.isAbsolute(candidate), 'Expected absolute CRAFT_PLUGIN_GIT path');
+  report.git = checkPluginTree(candidate, build);
+}
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'craft-matrix-'));
+try {
+  const outcomes = new Map();
   for (const host of hosts) {
     for (const group of groups) {
       const cwd = fs.mkdtempSync(path.join(tmp, 'case-'));
       const started = performance.now();
-      const ag = host === 'antigravity';
-      const contact = ['fixture', 'example.invalid'].join('@');
-      const command = 'git log --grep=' + contact;
-      const input = JSON.stringify(ag ? { hookEventName: 'PreToolUse',
-        workspacePaths: [cwd],
-        conversationId: 'fixture',
-        toolCall: { name: 'run_command', args: { CommandLine: command } } } :
-        { session_id: 'fixture', hook_event_name: 'PreToolUse', cwd, tool_name: 'Bash', tool_input: { command } });
-      let blocked = false;
+      const degraded = [];
       for (const name of group) {
         const result = run(name, 'craft-doctor', [host], '', cwd).reports[0];
-        assert.equal(result.version, release.version);
+        assert.equal(result.version, version);
         assert.equal(result.name, `craft-${name}`);
         assert.ok(['configured', 'degraded'].includes(result.status));
-        if (name === 'datasec') {
-          const guard = run(name, 'hook', [host, 'PreToolUse'], input, cwd);
-          blocked = (guard.decision ?? guard.hookSpecificOutput?.permissionDecision) === 'deny';
-          assert.ok(blocked);
-          assert.ok(!JSON.stringify(guard).includes(contact));
-          if (host === 'claude') {
-            const failure = run(name, 'hook', [host, 'PostToolUseFailure'], JSON.stringify({ error: contact }), cwd);
-            assert.equal(failure.continue, false);
-            assert.ok(!JSON.stringify(failure).includes(contact));
-          }
-          if (ag) {
-            for (const [event, payload] of [['PreInvocation', { lastUserInput: contact }],
-              ['PostToolUse', { toolResult: { error: contact } }]]) {
-              const response = run(name, 'hook', [host, event], JSON.stringify(payload), cwd);
-              assert.equal(response.decision, 'deny');
-              assert.ok(!JSON.stringify(response).includes(contact));
-            }
-          } else {
-            for (const event of ['UserPromptSubmit', 'PostToolUse']) {
-              const value = contact;
-              const output = run(name, 'hook', [host, event], JSON.stringify({ cwd,
-                session_id: 'fixture',
-                hook_event_name: event,
-                prompt: value,
-                tool_response: value }), cwd);
-              assert.ok(output.decision === 'block' || output.hookSpecificOutput?.updatedToolOutput);
-              assert.ok(!JSON.stringify(output).includes(contact));
-            }
-          }
-        }
+        if (result.status === 'degraded') degraded.push(name);
         if (name === 'context') {
-          const prompt = ag ? { hookEventName: 'PreInvocation', invocationNum: 0, lastUserInput: 'fixture', workspacePaths: [cwd] }
+          const prompt = host === 'antigravity'
+            ? { hookEventName: 'PreInvocation', invocationNum: 0, lastUserInput: 'fixture', workspacePaths: [cwd] }
             : { hook_event_name: 'UserPromptSubmit', prompt: 'fixture', cwd };
           assert.deepEqual(run(name, 'craft-ctx-hook', [host], JSON.stringify(prompt), cwd), {});
         }
-        if (name === 'super-code') run(name, 'bash-guard', ['--host', host], input, cwd);
         if (name === 'slim') {
-          const rewrite = run(name, 'craft-slim-hook', ['--host', host], input, cwd);
-          assert.deepEqual(rewrite, {});
           const output = run(name, 'craft-slim', ['--json'], (contact + '\n').repeat(120), cwd);
           assert.equal(output.rawPath, null);
           assert.ok(!output.text.includes(contact));
@@ -128,8 +130,19 @@ try {
           assert.ok(run(name, 'craft-cb', ['symbol', 'example', '--json'], '', cwd).lines.length);
         }
       }
-      report.rows.push({ host, group, blocked, ms: Math.round(performance.now() - started), native: 'unverified' });
+      const replay = replayPreToolUse(host, group, cwd, (name, input) => {
+        if (name === 'datasec') return run(name, 'hook', [host, 'PreToolUse'], input, cwd);
+        const bin = name === 'slim' ? 'craft-slim-hook' : 'bash-guard';
+        return run(name, bin, ['--host', host], input, cwd);
+      });
+      assert.equal(replay.redacted, group.includes('datasec'));
+      if (replay.redacted) checkOtherEvents(host, cwd);
+      // Compare the effective command across hosts and both full installation orders.
+      const key = [...group].sort().join(',');
+      if (outcomes.has(key)) assert.equal(replay.finalCommandDigest, outcomes.get(key));
+      outcomes.set(key, replay.finalCommandDigest);
+      report.rows.push({ host, group, degraded, ...replay, ms: Math.round(performance.now() - started), native: 'unverified' });
     }
   }
   console.log(JSON.stringify(report, null, 2));
-} finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+} finally { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 }); }

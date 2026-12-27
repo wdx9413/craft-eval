@@ -9,8 +9,8 @@ test('generated evaluator cases bind to the test source and escape regex titles'
   const root = process.cwd();
   const generator = await import(pathToFileURL(resolve(root, 'examples/real-world/craft-eval/build-suite.mjs')).href);
   const suite = JSON.parse(await readFile(resolve(root, 'examples/real-world/craft-eval/suite.json'), 'utf8'));
-  const source = await readFile(resolve(root, 'tests/evaluation.test.ts'));
-  const digest = `sha256:${createHash('sha256').update(source).digest('hex')}`;
+  const source = await readFile(resolve(root, 'tests/evaluation.test.ts'), 'utf8');
+  const digest = `sha256:${createHash('sha256').update(source.replace(/\r\n/g, '\n')).digest('hex')}`;
   const cases = suite.cases.filter((item: { id: string }) => item.id !== 'build-succeeds');
 
   assert.equal(cases.length, 22);

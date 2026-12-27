@@ -13,7 +13,9 @@ test('six standalone packages share advisory data without loading another provid
   const root = path.join(dir, 'project');
   fs.mkdirSync(root);
   const env: NodeJS.ProcessEnv = { HOME: dir,
+    USERPROFILE: dir,
     PATH: process.env.PATH,
+    CRAFT_DATA_DIR: path.join(dir, 'craft-data'),
     TMPDIR: dir,
     SC_TASK_ID: 'fixture',
     CODEX_HOME: dir,
@@ -47,8 +49,17 @@ test('six standalone packages share advisory data without loading another provid
   install('super-code');
   run('craft-verify', ['--root', root, '--cmd', 'node --version', '--no-anti-gaming']);
   install('datasec');
-  const prompt = JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: ['fixture', 'example.invalid'].join('@'), cwd: root });
-  assert.equal(JSON.parse(run('hook', ['claude', 'UserPromptSubmit'], prompt)).decision, 'block');
+  const email = ['fixture', 'example.invalid'].join('@');
+  const preInput = JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 's1', tool_name: 'Bash', tool_input: { command: 'echo ' + email }, cwd: root });
+  const postInput = JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 's1', tool_name: 'Bash', tool_response: email, cwd: root });
+  // ADR-0005: redaction in place, never permissionDecision / prompt block.
+  const preOut = JSON.parse(run('hook', ['claude', 'PreToolUse'], preInput));
+  assert.equal(preOut.hookSpecificOutput?.permissionDecision, undefined);
+  assert.ok(preOut.hookSpecificOutput?.updatedInput);
+  assert.ok(!JSON.stringify(preOut).includes(email));
+  const postOut = JSON.parse(run('hook', ['claude', 'PostToolUse'], postInput));
+  assert.ok(!JSON.stringify(postOut).includes(email));
+  assert.ok(postOut.hookSpecificOutput?.updatedToolOutput);
   install('usage');
   fs.mkdirSync(path.join(dir, 'sessions'));
   fs.writeFileSync(path.join(dir, 'sessions/log.jsonl'), JSON.stringify({
@@ -72,9 +83,15 @@ test('six standalone packages share advisory data without loading another provid
   assert.equal(doctor().signals.usage.source, 'disabled');
   fs.writeFileSync(replacement, 'throw new Error("never execute this file")');
   assert.equal(doctor().signals.impact.source, 'unavailable');
-  assert.equal(doctor().signals.protection.counts.denials, 1);
+  // ADR-0005: DataSec redacts in place, never denies; protection activity shows as redactions.
+  assert.equal(doctor().signals.protection.counts.denials, 0);
+  assert.equal(doctor().signals.protection.counts.redactions, 2);
   assert.equal(JSON.parse(run('craft-usage', ['task', 'fixture'])).tokens.input_tokens, 12);
   install('datasec');
   env.CRAFT_TASK_PROVIDERS = JSON.stringify({ protection: false, verification: replacement });
-  assert.equal(JSON.parse(run('hook', ['claude', 'UserPromptSubmit'], prompt)).decision, 'block');
+  const preOutFinal = JSON.parse(run('hook', ['claude', 'PreToolUse'], preInput));
+  assert.equal(preOutFinal.hookSpecificOutput?.permissionDecision, undefined);
+  assert.ok(!JSON.stringify(preOutFinal).includes(email));
+  const postOutFinal = JSON.parse(run('hook', ['claude', 'PostToolUse'], postInput));
+  assert.ok(!JSON.stringify(postOutFinal).includes(email));
 });

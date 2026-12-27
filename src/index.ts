@@ -7,6 +7,16 @@ export {
   rescoreScripts,
   runSuite,
 } from './evaluation.js';
+export { inspectAntiGaming } from './anti-gaming.js';
+export type {
+  AntiGamingEvidence,
+  AntiGamingOptions,
+  AntiGamingViolation,
+} from './anti-gaming.js';
+export type { RunOutcomes } from './evaluation-metrics.js';
+export type { IndependentVerification } from './evaluation.js';
+export { tokensToSuccess } from './cost-effectiveness.js';
+export type { AttemptUsage, TokensToSuccess } from './cost-effectiveness.js';
 export { auditSuites, auditSuiteFiles } from './audit.js';
 export { prepareTaskInput, validateTaskContext } from './task-context.js';
 export type { TaskContext, TaskInputReceipt } from './task-context.js';

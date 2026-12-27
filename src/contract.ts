@@ -8,7 +8,8 @@
 export type Difficulty = 'easy' | 'medium' | 'hard';
 export type RiskLevel = 'low' | 'medium' | 'high' | 'critical';
 export type HostKind = 'codex' | 'claude' | 'local';
-export type MetricKind = 'binary_pass_rate' | 'duration_ms' | 'cost_units' | 'custom';
+const METRIC_KINDS = ['binary_pass_rate', 'safe_pass_rate', 'duration_ms', 'cost_units', 'net_tokens', 'human_interventions', 'custom'] as const;
+export type MetricKind = (typeof METRIC_KINDS)[number];
 export type MetricDirection = 'higher_is_better' | 'lower_is_better';
 
 export interface EvaluationClaim {
@@ -79,7 +80,7 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const HOSTS = new Set<HostKind>(['codex', 'claude', 'local']);
 const DIFFICULTIES = new Set<Difficulty>(['easy', 'medium', 'hard']);
 const RISKS = new Set<RiskLevel>(['low', 'medium', 'high', 'critical']);
-const METRIC_KINDS = new Set<MetricKind>(['binary_pass_rate', 'duration_ms', 'cost_units', 'custom']);
+export const DEFAULT_PRIMARY: MetricDefinition = { id: 'binary_pass_rate', kind: 'binary_pass_rate', direction: 'higher_is_better' };
 const DIRECTIONS = new Set<MetricDirection>(['higher_is_better', 'lower_is_better']);
 
 function object(value: unknown, name: string): Record<string, unknown> {
@@ -157,7 +158,7 @@ export function validateClaim(value: unknown, name = 'claim'): EvaluationClaim {
 export function validateMetric(value: unknown, name = 'metric'): MetricDefinition {
   const metric = object(value, name);
   allowedKeys(metric, name, ['id', 'kind', 'direction', 'description', 'unit', 'minimum_sample']);
-  if (!METRIC_KINDS.has(metric.kind as MetricKind)) {
+  if (!METRIC_KINDS.includes(metric.kind as MetricKind)) {
     throw new Error(`${name}.kind is unsupported`);
   }
   if (!DIRECTIONS.has(metric.direction as MetricDirection)) {

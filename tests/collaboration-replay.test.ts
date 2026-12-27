@@ -13,7 +13,9 @@ function fixture(t: TestContext, installed: string[]) {
   mkdirSync(cwd);
   const env = {
     HOME: home,
+    USERPROFILE: home,
     PATH: process.env.PATH,
+    CRAFT_DATA_DIR: join(home, 'craft-data'),
     CRAFT_TRACE_DIR: join(home, 'trace'),
     SC_TASK_ID: 'first',
     CRAFT_TASK_PROVIDERS: '{}',
@@ -40,19 +42,36 @@ function fixture(t: TestContext, installed: string[]) {
     '--task-id', env.SC_TASK_ID, '--acceptance', 'price', '--json',
   ]));
   const run = () => JSON.parse(invoke('super-code', 'craft-delivery', ['run', '--json']));
-  return { cwd, env, bin, git, write, invoke, plan, run };
+  // `craft-classify` enables `lifecycle: true` by default for code files; complete
+  // non-native pre-implementation stages (requirements, design, outcomes) first.
+  const passPreImplementationStages = () => {
+    for (let guard = 0; guard < 6; guard++) {
+      const next = JSON.parse(invoke('super-code', 'craft-delivery', ['advance', '--json']));
+      const row = next.stage;
+      if (!row || next.action === 'map' || next.action === 'implement' || row.native) return next;
+      invoke('super-code', 'craft-delivery', ['stage', '--actor', 'author', '--data', JSON.stringify({
+        stage: row.stage,
+        binding: row.binding,
+        evidence: row.criteria.map((item: string) => `${item} 已核实查询本人订单，拒绝其他用户访问`),
+        result: 'pass',
+      })]);
+    }
+    return run();
+  };
+  return { home, cwd, env, bin, git, write, invoke, plan, run, passPreImplementationStages };
 }
 
 test('standalone delivery plans tests and accepts only current scoped provider observations', (t) => {
-  const { plan, run, write, cwd, env } = fixture(t, ['super-code']);
+  const { plan, run, write, env, home, passPreImplementationStages } = fixture(t, ['super-code']);
   assert.equal(plan().approved, true);
   write('calc.mjs', 'export function price() { return 2; }');
+  passPreImplementationStages();
   const start = run();
   assert.equal(start.action, 'map');
   assert.deepEqual(start.impact.candidates, ['calc.test.mjs']);
   assert.equal(start.collaboration.signals.compression.source, 'unknown');
-  const file = '.craft/tmp/provider.json';
-  env.CRAFT_TASK_PROVIDERS = JSON.stringify({ compression: join(cwd, file) });
+  const file = join(home, 'provider.json');
+  env.CRAFT_TASK_PROVIDERS = JSON.stringify({ compression: file });
   const snapshot = {
     schema: 'craft.observation.v1',
     role: 'compression',
@@ -60,13 +79,13 @@ test('standalone delivery plans tests and accepts only current scoped provider o
     at: new Date().toISOString(),
     counts: { expansions: 3, expandedChars: 77 },
   };
-  write(file, JSON.stringify(snapshot));
+  writeFileSync(file, JSON.stringify(snapshot));
   const replaced = run();
   assert.equal(replaced.collaboration.signals.compression.source, 'external');
   assert.equal(replaced.optimization.expandedChars, 77);
   assert.equal(run().optimization.expansions, 3);
   for (const change of [{ at: '2001-01-01T00:00:00Z' }, { task_hash: 'other' }, { counts: { command: 1 } }]) {
-    write(file, JSON.stringify({ ...snapshot, ...change }));
+    writeFileSync(file, JSON.stringify({ ...snapshot, ...change }));
     const result = run();
     assert.equal(result.collaboration.signals.compression.source, 'unavailable');
     assert.equal(result.optimization, undefined);
@@ -139,7 +158,7 @@ test('Codebase and Context both observe a changed source without invalidating un
   const ctx = (...args: string[]) => JSON.parse(invoke('context', 'craft-ctx', [...args, '--json']));
   const save = (summary: string, ...source: string[]) => ctx('upsert', '--member', 'knowledge',
     '--kind', 'rule', '--summary', summary, '--conclusion', summary, '--boundary', 'billing',
-    '--verify', 'fixture', '--verified', '--force-new', ...source).entry.id;
+    '--verify', 'fixture', '--verified', '--confirm-user', '--force-new', ...source).entry.id;
   const base = save('billing rule', '--path', 'calc.mjs');
   save('derived rule', '--derives-from', base);
   save('independent rule', '--path', 'calc.test.mjs');

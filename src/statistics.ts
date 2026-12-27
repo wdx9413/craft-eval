@@ -44,6 +44,25 @@ export interface ContinuousPair {
   candidate: number;
 }
 
+export interface DirectionalEffect {
+  candidate_wins: number;
+  baseline_wins: number;
+  ties: number;
+  sign_test_p: number | null;
+}
+
+/** Keep effect sizes in the original units. Only the alternative hypothesis changes direction. */
+export function directionalEffect(pairs: ContinuousPair[], direction: import('./contract.js').MetricDirection): DirectionalEffect {
+  let wins = 0;
+  let losses = 0;
+  for (const { baseline, candidate } of pairs) {
+    if (baseline === candidate) continue;
+    if ((candidate > baseline) === (direction === 'higher_is_better')) wins++;
+    else losses++;
+  }
+  return { candidate_wins: wins, baseline_wins: losses, ties: pairs.length - wins - losses, sign_test_p: signProbability(wins, losses) };
+}
+
 export function signProbability(wins: number, losses: number): number | null {
   const total = wins + losses;
   if (total === 0) {

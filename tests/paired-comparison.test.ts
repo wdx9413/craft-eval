@@ -5,7 +5,17 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { comparePairedHosts, readPairedRounds } from '../src/paired-host.js';
+import { comparePairedHosts, readBounded, readPairedRounds } from '../src/paired-host.js';
+
+test('observation files reject partial reads and nonregular inputs', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'paired-limits-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const input = path.join(dir, 'rows.jsonl');
+  fs.writeFileSync(input, 'abc');
+  await assert.rejects(readBounded(input, 2), /exceeds/);
+  await assert.rejects(readBounded(process.platform === 'win32' ? '\\\\.\\NUL' : '/dev/null'), /regular paired file/);
+  assert.equal(await readBounded(input, 3), 'abc');
+});
 
 const names = ['orientation', 'bug', 'handoff', 'log', 'contract', 'privacy', 'exception', 'delivery'];
 const rows = names.flatMap((name, index) => ['native', 'plugins'].map((mode) => {

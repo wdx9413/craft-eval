@@ -32,7 +32,9 @@ const tests = [
 
 export const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
-const sourceDigest = `sha256:${createHash('sha256').update(readFileSync(join(root, 'tests/evaluation.test.ts'))).digest('hex')}`;
+// Hash the LF source as stored by Git, independent of core.autocrlf.
+const source = readFileSync(join(root, 'tests/evaluation.test.ts'), 'utf8').replaceAll('\r\n', '\n');
+const sourceDigest = `sha256:${createHash('sha256').update(source).digest('hex')}`;
 
 const cases = [
   {

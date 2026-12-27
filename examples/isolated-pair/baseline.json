@@ -1,0 +1,6 @@
+{
+  "kind": "agent",
+  "id": "synthetic-baseline",
+  "version": "1",
+  "host": { "kind": "codex", "binary": "node", "args_prefix": ["simulate.mjs", "baseline"] }
+}

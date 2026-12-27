@@ -1,0 +1,7 @@
+{
+  "environment_digest": "synthetic-pricing-v1",
+  "budget_digest": "single-trial",
+  "host_digest": "local-node-replay",
+  "model_digest": "no-model",
+  "tools_digest": "node-and-git"
+}

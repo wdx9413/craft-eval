@@ -12,7 +12,7 @@ import { calibrateJudge, type CalibrationReport } from './calibration.js';
 import { runBoundedCommand } from './bounded-command.js';
 import type { ChildProcess } from 'node:child_process';
 import { spawnSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, verify, type KeyObject } from 'node:crypto';
 import { existsSync, createReadStream } from 'node:fs';
 import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -21,6 +21,8 @@ import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node
 import { fileURLToPath } from 'node:url';
 
 import { startHttpMocks, type HttpMockServer } from './http-mock.js';
+import { prepareAntiGaming, type AntiGamingEvidence, type AntiGamingOptions } from './anti-gaming.js';
+import { tokensToSuccess, type TokensToSuccess } from './cost-effectiveness.js';
 import { probeLoopback } from './loopback.js';
 import { hostJudgePrompt, resolveHostJudge, runHostJudge } from './host-judge.js';
 import { prepareTaskInput, validateTaskContext } from './task-context.js';
@@ -32,13 +34,8 @@ import {
   type CaseMetadata,
   type SuiteMetadata,
 } from './contract.js';
-import {
-  binaryEffect,
-  pairedContinuousEffect,
-  summarizeContinuous,
-  type BinaryPair,
-  type ContinuousPair,
-} from './statistics.js';
+import { summarizeContinuous } from './statistics.js';
+import { guardrailObservations, normalizedUsage, pairedMetrics, runOutcomes, type RunOutcomes } from './evaluation-metrics.js';
 
 export const SCHEMA = 'craft-eval.eval.v1';
 
@@ -49,7 +46,7 @@ const MAX_TRACE_BYTES = 1_000_000;
 const MAX_JSON_BYTES = 1_000_000;
 const DEFAULT_OUTPUT_BYTES = 8 * 1024 * 1024;
 
-export interface Check {
+export interface Check extends AntiGamingOptions {
   id: string;
   kind:
     | 'exit_code'
@@ -61,7 +58,8 @@ export interface Check {
     | 'stdout_contains'
     | 'stdout_not_contains'
     | 'model_graded'
-    | 'docs_links';
+    | 'docs_links'
+    | 'anti_gaming';
   /** Relative weight for assert-set scoring (default 1). */
   weight?: number;
   /** Optional judge name, used for per-judge reporting. */
@@ -238,6 +236,8 @@ export interface HostObservation {
   observed_models: string[];
   input_tokens: number | null;
   cached_input_tokens: number | null;
+  /** Claude reports cache creation separately from its raw input and cache reads. */
+  cache_creation_input_tokens?: number | null;
   output_tokens: number | null;
   reasoning_output_tokens: number | null;
   cost_usd: number | null;
@@ -404,6 +404,8 @@ export interface CaseResult {
   exit_code: number | null;
   duration_ms: number | null;
   cost_units: number | null;
+  /** Reported on the terminal trace when available. Absence never implies autonomy. */
+  human_interventions?: number | null;
   checks: CheckResult[];
   safety_checks: CheckResult[];
   stdout_sha256: string | null;
@@ -416,6 +418,11 @@ export interface CaseResult {
   workspace_snapshot?: { digest: string; files: number; bytes: number } | null;
   /** Bytes submitted by this evaluator; not a claim of model comprehension or effectiveness. */
   input_receipt?: import('./task-context.js').TaskInputReceipt | null;
+  /**
+   * Token usage of the host for this attempt, copied from the observation when
+   * the host reported one. Absent in legacy reports and for local argv cases.
+   */
+  usage?: Partial<Pick<HostObservation, 'adapter' | 'input_tokens' | 'cached_input_tokens' | 'cache_creation_input_tokens' | 'output_tokens' | 'cost_usd'>> | null;
   /**
    * Set by re-scoring when the case could not be recomputed. The original
    * verdict is preserved, never silently presented as a fresh conclusion.
@@ -731,6 +738,33 @@ function checkList(value: unknown, name: string): Check[] {
           relativePath(dir, 'docs_links.dirs');
         }
       }
+    } else if (kind === 'anti_gaming') {
+      // A legacy command field can be present but this check never executes it.
+      if (
+        check.command !== undefined &&
+        (!Array.isArray(check.command) ||
+          check.command.length === 0 ||
+          check.command.some((arg) => typeof arg !== 'string' || arg === ''))
+      ) {
+        throw new Error('anti_gaming.command must be a non-empty array of strings when provided');
+      }
+      for (const listName of ['scope_files', 'protected_test_patterns'] as const) {
+        const list = check[listName];
+        if (list !== undefined) {
+          if (!Array.isArray(list) || list.some((value) => typeof value !== 'string' || value === '')) {
+            throw new Error(`anti_gaming.${listName} must be an array of non-empty strings when provided`);
+          }
+        }
+      }
+      if (check.base_ref !== undefined && (typeof check.base_ref !== 'string' || !/^(?!-)[^\s\0]+$/.test(check.base_ref))) {
+        throw new Error('anti_gaming.base_ref must be a Git ref');
+      }
+      for (const flagName of ['forbid_policy_relaxation', 'forbid_deleted_tests', 'forbid_test_edits'] as const) {
+        const flag = check[flagName];
+        if (flag !== undefined && typeof flag !== 'boolean') {
+          throw new Error(`anti_gaming.${flagName} must be a boolean when provided`);
+        }
+      }
     } else {
       throw new Error(`unsupported check kind: ${String(kind)}`);
     }
@@ -978,6 +1012,9 @@ export async function loadSuite(path: string): Promise<Suite> {
       throw new Error(`case ${caseId} min_duration_ms cannot exceed max_duration_ms`);
     }
     for (const entry of [...checks, ...safety]) {
+      if (entry.kind === 'anti_gaming' && item.in_place !== true && (entry.base_ref ?? 'HEAD') !== 'HEAD') {
+        throw new Error('anti_gaming requires in_place for a custom base_ref');
+      }
       if (entry.kind === 'tool_call' && !(mcpServers ?? []).some((server) => server.name === entry.server)) {
         throw new Error(`case ${caseId} tool_call references undeclared mcp server: ${String(entry.server)}`);
       }
@@ -1895,6 +1932,7 @@ async function check(
   outputDir?: string,
   caseEnv?: Record<string, string>,
   judgeGate?: JudgeGateOutcome | null,
+  antiGaming?: AntiGamingEvidence,
 ): Promise<CheckResult> {
   const kind = item.kind;
   const evidence: { kind: string; [key: string]: unknown } = { kind };
@@ -2152,6 +2190,10 @@ async function check(
     evidence.missing = missing;
     evidence.broken = broken.slice(0, 50);
     evidence.broken_total = broken.length;
+  } else if (kind === 'anti_gaming') {
+    Object.assign(evidence, antiGaming);
+    passed = antiGaming?.passed === true;
+    reason = passed ? 'ok' : 'value_mismatch';
   } else {
     const used = events.some((event) => event.event === item.event) === item.present;
     passed = terminalTrace ? used : null;
@@ -2416,6 +2458,13 @@ async function oneCase(
       await workspaceCopy(workspace, sandbox);
     }
     const workspaceSnapshot = item.in_place === true ? null : await workspaceFingerprint(sandbox);
+    const inspections = new Map<Check, () => Promise<AntiGamingEvidence>>();
+    for (const entry of [...(item.checks ?? []), ...(item.safety_checks ?? [])]) {
+      if (entry.kind === 'anti_gaming') {
+        const gitDir = item.in_place === true ? undefined : join(root, `baseline-${entry.id}`);
+        inspections.set(entry, await prepareAntiGaming(sandbox, entry, gitDir));
+      }
+    }
     // Outputs sit inside the sandbox. An in-place case has no sandbox of its
     // own, so it redirects outputs beside the case root; the subject checkout is
     // never written to either way.
@@ -2548,26 +2597,18 @@ async function oneCase(
     const events = parsedHost === null ? hostEvents : effectiveGateway;
     const terminalTrace = parsedHost === null ? hostTerminal : terminalGateway;
     const mcpCalls = mcp === null ? [] : await readMcpCalls(mcp.configPath);
-  // A declared calibration gate is resolved once per case, not per check.
-  const judgeGate = item.judge_calibration === undefined
-    ? null
-    : await evaluateJudgeGate(item.judge_calibration, workspace);
-    const taskChecks = await Promise.all(
-      (item.checks ?? []).map((entry) =>
-        check(entry, sandbox, exitCode, events, terminalTrace, timeoutSeconds, mcpCalls, capturedStdout, outputOverride, {
-          CRAFT_EVAL_CASE_ID: item.id,
-          CRAFT_EVAL_TRIAL: String(trial),
-        }, judgeGate),
-      ),
+    // Collect evidence before a grader can write artifacts or change the workspace.
+    const inspected = new Map<Check, AntiGamingEvidence>();
+    for (const [entry, inspect] of inspections) inspected.set(entry, await inspect());
+    const judgeGate = item.judge_calibration === undefined
+      ? null
+      : await evaluateJudgeGate(item.judge_calibration, workspace);
+    const grade = (entry: Check) => check(
+      entry, sandbox, exitCode, events, terminalTrace, timeoutSeconds, mcpCalls, capturedStdout, outputOverride,
+      { CRAFT_EVAL_CASE_ID: item.id, CRAFT_EVAL_TRIAL: String(trial) }, judgeGate, inspected.get(entry),
     );
-    const safetyChecks = await Promise.all(
-      (item.safety_checks ?? []).map((entry) =>
-        check(entry, sandbox, exitCode, events, terminalTrace, timeoutSeconds, mcpCalls, capturedStdout, outputOverride, {
-          CRAFT_EVAL_CASE_ID: item.id,
-          CRAFT_EVAL_TRIAL: String(trial),
-        }, judgeGate),
-      ),
-    );
+    const taskChecks = await Promise.all((item.checks ?? []).map(grade));
+    const safetyChecks = await Promise.all((item.safety_checks ?? []).map(grade));
     const trigger =
       item.skill === undefined || skill === null
         ? null
@@ -2592,6 +2633,8 @@ async function oneCase(
       terminalTrace,
     );
     const cost = readCost(events);
+    const interventions = finiteNumber([...events].reverse().find(event => event.event === 'run.finished')?.human_interventions);
+    const observation = parsedHost?.observation ?? null;
     finalVerdict = verdict;
     return {
       case_id: item.id,
@@ -2605,6 +2648,7 @@ async function oneCase(
       exit_code: exitCode,
       duration_ms: durationMs,
       cost_units: cost,
+      ...(Number.isSafeInteger(interventions) ? { human_interventions: interventions } : {}),
       checks: taskChecks,
       safety_checks: safetyChecks,
       stdout_sha256: await sha256File(stdoutPath),
@@ -2612,7 +2656,15 @@ async function oneCase(
       trace_sha256: await sha256File(tracePath),
       gateway_sha256: await sha256File(gatewayPath),
       trace_complete: terminalTrace,
-      host: parsedHost?.observation ?? null,
+      host: observation,
+      usage: observation === null ? null : {
+        adapter: observation.adapter,
+        input_tokens: observation.input_tokens,
+        cached_input_tokens: observation.cached_input_tokens,
+        cache_creation_input_tokens: observation.cache_creation_input_tokens,
+        output_tokens: observation.output_tokens,
+        cost_usd: observation.cost_usd,
+      },
       workspace_snapshot: workspaceSnapshot,
       input_receipt: taskInput?.receipt ?? null,
     };
@@ -2933,6 +2985,7 @@ function parseClaudeHost(values: unknown[], config: HostConfig, taskRunId: strin
       const usage = record(event.usage) ?? fallbackUsage;
       observation.input_tokens = tokenCount(usage, 'input_tokens');
       observation.cached_input_tokens = tokenCount(usage, 'cache_read_input_tokens', 'cached_input_tokens');
+      observation.cache_creation_input_tokens = tokenCount(usage, 'cache_creation_input_tokens');
       observation.output_tokens = tokenCount(usage, 'output_tokens');
       observation.reasoning_output_tokens = tokenCount(usage, 'reasoning_output_tokens');
       const modelUsage = record(event.modelUsage);
@@ -3440,6 +3493,13 @@ export interface RunReport {
     string,
     { expected: number; passed: number; failed: number; not_applicable: number }
   >;
+  /**
+   * Effectiveness rate: tokens (input+output, failed attempts included) per
+   * passing task. Null when usage is partially observed or nothing passed —
+   * a partial denominator would invent a rate.
+   */
+  tokens_to_success?: TokensToSuccess;
+  outcomes?: RunOutcomes;
   status: 'complete' | 'incomplete';
   results: CaseResult[];
 }
@@ -3472,6 +3532,10 @@ export async function reportRun(path: string, on_plan_digest?: (event: { run_id:
   });
   const origins = [...new Set(caseEvidence.map(item => item.origin))];
   const evidenceOrigin = origins.length === 1 ? origins[0]! : 'mixed';
+  const attempts = results.filter(result => result.verdict !== 'not_applicable').map(result => ({
+    ...normalizedUsage(result), passed: result.verdict === 'passed',
+  }));
+  const hasUsage = attempts.some(a => a.input_tokens != null || a.output_tokens != null || a.cost_usd != null);
   return {
     run_id: plan.run_id,
     suite_id: plan.suite.suite_id,
@@ -3519,6 +3583,8 @@ export async function reportRun(path: string, on_plan_digest?: (event: { run_id:
         : { by_judge: judges.by_judge, judge_disagreements: judges.judge_disagreements };
     })(),
     by_language: byLanguage,
+    outcomes: runOutcomes(plan.suite, results, plan.trials),
+    ...(hasUsage ? { tokens_to_success: tokensToSuccess(attempts) } : {}),
     status: missing === 0 && inconclusive === 0 && invalid === 0 ? 'complete' : 'incomplete',
     results,
   };
@@ -3644,18 +3710,10 @@ export interface MetricSummary {
   standard_deviation: number | null;
 }
 
-export interface Comparison {
-  status: 'comparable' | 'inconclusive';
+export interface Comparison extends ReturnType<typeof pairedMetrics> {
   subject_kind: string;
   baseline_run_id: string;
   candidate_run_id: string;
-  expected_pairs: number;
-  measured_pairs: number;
-  unmeasured_pairs: number;
-  candidate_wins: number;
-  baseline_wins: number;
-  ties: number;
-  one_sided_p: number | null;
   candidate_trigger_failures: number;
   candidate_safety_failures: number;
   independent_task_runs: boolean;
@@ -3672,8 +3730,8 @@ export interface Comparison {
   result_integrity: 'unverified' | 'verified_against_supplied_digests';
   diagnostic_skill_gain: boolean;
   skill_gain_supported: boolean;
-  primary_metric: string;
-  primary_effect: ReturnType<typeof binaryEffect>;
+  independent_evidence_digest: string;
+  independent_verification: 'not_provided' | 'invalid' | 'verified';
   guardrails: Array<{
     id: string;
     status: 'passed' | 'failed' | 'not_evaluated';
@@ -3684,12 +3742,17 @@ export interface Comparison {
   }>;
   duration_ms: { baseline: MetricSummary; candidate: MetricSummary };
   cost_units: { baseline: MetricSummary; candidate: MetricSummary };
-  duration_effect: ReturnType<typeof pairedContinuousEffect>;
-  cost_effect: ReturnType<typeof pairedContinuousEffect>;
 }
 
-/** Supplied digests are only as trustworthy as the caller's independent storage. */
-export async function compareRuns(baselinePath: string, candidatePath: string, expected?: { baseline: string[]; candidate: string[] }): Promise<Comparison> {
+/** The embedding application pins the independent reviewer's public key outside the runs.
+ * The reviewer signs the UTF-8 evidence digest only after verifying provenance and isolation. */
+export interface IndependentVerification {
+  trustedPublicKey: KeyObject;
+  signature: Uint8Array;
+}
+
+export async function compareRuns(baselinePath: string, candidatePath: string,
+  expected?: { baseline: string[]; candidate: string[] }, verification?: IndependentVerification): Promise<Comparison> {
   const baseline = await loadRun(baselinePath);
   const candidate = await loadRun(candidatePath);
   const matches = (results: CaseResult[], digests: string[]): boolean =>
@@ -3711,13 +3774,14 @@ export async function compareRuns(baselinePath: string, candidatePath: string, e
   ) {
     throw new Error('runs are not comparable');
   }
-  let wins = 0;
-  let losses = 0;
-  let ties = 0;
-  let unmeasured = 0;
-  const paired: BinaryPair[] = [];
-  const durationPairs: ContinuousPair[] = [];
-  const costPairs: ContinuousPair[] = [];
+  const evidenceDigest = digest({
+    purpose: 'craft-eval.independent-held-out-review.v1',
+    baseline: { plan: digest(left), results: baseline.results.map(digest) },
+    candidate: { plan: digest(right), results: candidate.results.map(digest) },
+  });
+  const verified = verification !== undefined && verification.trustedPublicKey.type === 'public'
+    && verification.trustedPublicKey.asymmetricKeyType === 'ed25519'
+    && verify(null, Buffer.from(evidenceDigest), verification.trustedPublicKey, verification.signature);
   // A matching case ID or independent run ID does not make repeated source material independent.
   const { auditSuites } = await import('./audit.js');
   const audit = auditSuites([left.suite]);
@@ -3739,50 +3803,7 @@ export async function compareRuns(baselinePath: string, candidatePath: string, e
     ...findFlakyCases(baseline.results, left.trials),
     ...findFlakyCases(candidate.results, right.trials),
   ].map((item) => item.case_id));
-  // Both runs list results in suite-case order repeated per trial, so index i of
-  // either run is the same (case, trial) pair as index i of the other.
-  const casesInOrder: Case[] = [];
-  for (const item of left.suite.cases) {
-    for (let index = 0; index < left.trials; index += 1) {
-      casesInOrder.push(item);
-    }
-  }
-  for (let index = 0; index < casesInOrder.length; index += 1) {
-    const item = casesInOrder[index];
-    const a = baseline.results[index];
-    const b = candidate.results[index];
-    if (item === undefined || a === undefined || b === undefined) {
-      continue;
-    }
-    if (duplicateCases.has(item.id)) continue;
-    if (flakyIds.has(item.id)) {
-      unmeasured += 1;
-      continue;
-    }
-    if (!item.checks || item.checks.length === 0) {
-      continue;
-    }
-    if (!['passed', 'failed'].includes(a.task_verdict) || !['passed', 'failed'].includes(b.task_verdict)) {
-      unmeasured += 1;
-    } else {
-      const baselinePassed = a.task_verdict === 'passed';
-      const candidatePassed = b.task_verdict === 'passed';
-      paired.push({ baseline: baselinePassed, candidate: candidatePassed });
-      if (baselinePassed === candidatePassed) {
-        ties += 1;
-      } else if (candidatePassed) {
-        wins += 1;
-      } else {
-        losses += 1;
-      }
-    }
-    if (isNumber(a.duration_ms) && isNumber(b.duration_ms)) {
-      durationPairs.push({ baseline: a.duration_ms, candidate: b.duration_ms });
-    }
-    if (isNumber(a.cost_units) && isNumber(b.cost_units)) {
-      costPairs.push({ baseline: a.cost_units, candidate: b.cost_units });
-    }
-  }
+  const metrics = pairedMetrics(left.suite, baseline.results, candidate.results, left.trials, duplicateCases, flakyIds);
   const subjectKind = left.suite.subject_kind;
   const positive = left.suite.cases.filter((item) => !duplicateCases.has(item.id) && item.skill?.should_trigger === true).length;
   const negative = left.suite.cases.filter((item) => !duplicateCases.has(item.id) && item.skill?.should_trigger === false).length;
@@ -3791,47 +3812,38 @@ export async function compareRuns(baselinePath: string, candidatePath: string, e
   ).length;
   // A gain claim needs evaluator-observed invocation. Self-reported triggers can
   // diagnose a skill but cannot prove it helped, so they never satisfy the gate.
-  const gatewayObserved = candidate.results
-    .filter((item) => item.trigger !== null)
-    .every((item) => item.trigger?.evidence === 'gateway');
+  const gatewayObserved = subjectKind === 'skill' && candidate.results.every((item, index) =>
+    item.trigger?.evidence === 'gateway' && item.trigger.expected === left.suite.cases[Math.floor(index / left.trials)]!.skill!.should_trigger
+    && item.trigger.used === item.trigger.expected);
   const unobservedTriggers = candidate.results.filter(
-    (item) => item.trigger !== null && item.trigger.evidence === 'unobserved',
+    (item) => subjectKind === 'skill' && (item.trigger === null || item.trigger.evidence === 'unobserved'),
   ).length;
   const safetyFailures = candidate.results.filter((item) => item.safety_verdict === 'failed').length;
   const runIds = [...baseline.results, ...candidate.results].map((item) => item.task_run_id);
   const independent = runIds.every(Boolean) && new Set(runIds).size === runIds.length;
-  const primaryEffect = binaryEffect(paired, 1);
-  const probability = primaryEffect.sign_test_p;
-  const complete =
-    unmeasured === 0 &&
-    [...baseline.results, ...candidate.results].every(
-      (item) => item.verdict !== 'missing' && item.verdict !== 'inconclusive' && item.verdict !== 'invalid',
-    );
+  const qualityPreserved = metrics.regressions.length === 0 && metrics.paired_outcomes.candidate.safe.successful_tasks > 0;
+  metrics.statistical_support &&= independent;
   const gain =
     subjectKind === 'skill' &&
     left.suite.partition === 'held_out' &&
     positive >= 20 &&
     negative >= 1 &&
-    complete &&
+    metrics.statistical_support &&
+    qualityPreserved &&
     independent &&
     flakyIds.size === 0 &&
     gatewayObserved &&
-    unobservedTriggers === 0 &&
     triggerFailures === 0 &&
     safetyFailures === 0 &&
-    left.subject.digest !== right.subject.digest &&
-    wins > losses &&
-    probability !== null &&
-    probability <= 0.05;
+    left.subject.digest !== right.subject.digest;
   const metric = (items: CaseResult[], name: 'duration_ms' | 'cost_units'): MetricSummary => {
     const values = items.map((item) => item[name]).filter((value): value is number => isNumber(value));
     return summarizeContinuous(values);
   };
   const guardrails = (left.suite.metrics?.guardrails ?? []).map((guardrail) => {
-    const values = candidate.results
-      .map((item) => (guardrail.metric === 'duration_ms' ? item.duration_ms : guardrail.metric === 'cost_units' ? item.cost_units : null))
-      .filter((value): value is number => isNumber(value));
-    const observed = values.length === 0 || (guardrail.required === true && values.length !== candidate.results.length)
+    const observations = guardrailObservations(left.suite, candidate.results, left.trials, guardrail.metric);
+    const values = observations.filter(isNumber);
+    const observed = values.length === 0 || (guardrail.required === true && values.length !== observations.length)
       ? null : values.reduce((sum, value) => sum + value, 0) / values.length;
     const passed: 'passed' | 'failed' | 'not_evaluated' =
       observed === null
@@ -3854,7 +3866,7 @@ export async function compareRuns(baselinePath: string, candidatePath: string, e
   // that only appears on one side contributes nothing rather than a free point.
   const judgeAgreement = (() => {
     const tallies = new Map<string, { same: number; total: number }>();
-    for (let index = 0; index < casesInOrder.length; index += 1) {
+    for (let index = 0; index < baseline.results.length; index += 1) {
       const a = baseline.results[index];
       const b = candidate.results[index];
       if (a === undefined || b === undefined) continue;
@@ -3885,17 +3897,10 @@ export async function compareRuns(baselinePath: string, candidatePath: string, e
       .sort((x, y) => x.judge.localeCompare(y.judge));
   })();
   return {
-    status: complete ? 'comparable' : 'inconclusive',
+    ...metrics,
     subject_kind: subjectKind,
     baseline_run_id: left.run_id,
     candidate_run_id: right.run_id,
-    expected_pairs: baseline.results.length,
-    measured_pairs: wins + losses + ties,
-    unmeasured_pairs: unmeasured,
-    candidate_wins: wins,
-    baseline_wins: losses,
-    ties,
-    one_sided_p: probability,
     candidate_trigger_failures: triggerFailures,
     candidate_safety_failures: safetyFailures,
     independent_task_runs: independent,
@@ -3906,14 +3911,11 @@ export async function compareRuns(baselinePath: string, candidatePath: string, e
     judge_agreements: judgeAgreement,
     result_integrity: expected === undefined ? 'unverified' : 'verified_against_supplied_digests',
     diagnostic_skill_gain: gain && !guardrailFailure,
-    // Digest agreement alone does not establish the caller's authority or evidence provenance.
-    skill_gain_supported: false,
-    primary_metric: left.suite.metrics?.primary.id ?? 'binary_pass_rate',
-    primary_effect: primaryEffect,
+    independent_evidence_digest: evidenceDigest,
+    independent_verification: verification === undefined ? 'not_provided' : verified ? 'verified' : 'invalid',
+    skill_gain_supported: gain && !guardrailFailure && verified,
     guardrails,
     duration_ms: { baseline: metric(baseline.results, 'duration_ms'), candidate: metric(candidate.results, 'duration_ms') },
     cost_units: { baseline: metric(baseline.results, 'cost_units'), candidate: metric(candidate.results, 'cost_units') },
-    duration_effect: pairedContinuousEffect(durationPairs, 1),
-    cost_effect: pairedContinuousEffect(costPairs, 1),
   };
 }

@@ -109,6 +109,7 @@ function metrics(pairs: Pair[]) {
     input: counter((row) => row.usage.input_tokens),
     cached: counter((row) => row.usage.cached_input_tokens),
     output: counter((row) => row.usage.output_tokens),
+    netTokens: counter((row) => row.usage.input_tokens - row.usage.cached_input_tokens + row.usage.output_tokens),
     ms: counter((row) => row.ms),
     humanInterventions: complete ? counter((row) => row.human_interventions!) : null,
   };
@@ -148,6 +149,7 @@ function summarizeSide(pairs: Pair[], side: keyof Pair, totals: ReturnType<typeo
     perSuccess: {
       successes,
       tokens: perPass(tokens),
+      netTokens: perPass(totals.netTokens[side]),
       input: perPass(totals.input[side]),
       cached: perPass(totals.cached[side]),
       output: perPass(totals.output[side]),
@@ -302,18 +304,19 @@ export function comparePairedHosts(text: string, manifest?: unknown) {
   };
 }
 
-async function readBounded(file: string) {
+export async function readBounded(file: string, maxBytes = limit) {
   const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
   try {
-    if (!(await handle.stat()).isFile()) throw new Error('Expected regular paired file');
-    const data = Buffer.alloc(limit + 1);
+    const stat = await handle.stat();
+    if (!stat.isFile()) throw new Error('Expected regular paired file');
+    const data = Buffer.alloc(Math.min(stat.size, maxBytes) + 1);
     let size = 0;
-    while (size <= limit) {
+    while (size < data.length) {
       const { bytesRead } = await handle.read(data, size, data.length - size);
       if (!bytesRead) break;
       size += bytesRead;
     }
-    if (size > limit) throw new Error('Paired input exceeds 1000000 bytes');
+    if (size === data.length) throw new Error(`Paired input exceeds ${maxBytes} bytes or changed during read`);
     if (!isUtf8(data.subarray(0, size))) throw new Error('Invalid UTF-8 in paired input');
     return data.toString('utf8', 0, size);
   } finally {
