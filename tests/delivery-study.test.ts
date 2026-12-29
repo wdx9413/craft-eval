@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { deliveryCli, plan, protocol, schedule, study, validateManifest,
-  type DeliveryManifest, type DeliveryObservation, type HostCapture } from '../src/delivery-study.js';
-import { comparePairedHosts } from '../src/paired-host.js';
+  type DeliveryManifest, type DeliveryObservation, type HostCapture } from '../src/delivery-study.ts';
+import { comparePairedHosts } from '../src/paired-host.ts';
 
 const hosts = ['claude', 'codex', 'antigravity'];
 const plugins = ['codebase', 'context', 'datasec', 'slim', 'super-code', 'usage'];
@@ -147,6 +147,10 @@ test('regressions, budget misses, incomplete follow-up and unstable tasks suppre
   plugin.used = [...plugins];
   plugin.usageReceipts = usage;
   plugin.followUp = null;
+  const incomplete = study(m,rows).hosts[0]!.metrics!.all!;
+  assert.equal(incomplete.firstAcceptanceRate,null);
+  assert.equal(incomplete.missingFollowUp,1);
+  assert.equal(incomplete.reviewed,2);
   assert.equal(study(m, rows).hosts[0]!.comparisons![0]!.reduction.ms, null);
   for (const row of rows.filter(r => r.arm === 'all')) {
     row.attempts[0]!.review = 'rejected';
@@ -317,7 +321,7 @@ test('standalone CLI handles bounded manifests and JSONL through both observatio
   const input = manifest();
   writeFileSync(file, JSON.stringify(input));
   writeFileSync(data, encode(sample(input)));
-  const run = (...args: string[]) => spawnSync(process.execPath, [join(import.meta.dirname, '../src/delivery-study.js'), ...args],
+  const run = (...args: string[]) => spawnSync(process.execPath, [join(import.meta.dirname, import.meta.filename.endsWith('.ts') ? '../src/delivery-study.ts' : '../src/delivery-study.js'), ...args],
     { cwd, encoding: 'utf8' });
   assert.equal(JSON.parse(run('observe', file, data).stdout).hosts.length, 3);
   assert.deepEqual(await deliveryCli(['plan']), plan());
@@ -334,4 +338,47 @@ test('standalone CLI handles bounded manifests and JSONL through both observatio
   assert.equal(result.status, 2);
   assert.doesNotMatch(result.stderr, /private-sentinel/u);
   assert.doesNotMatch(run('validate', join(cwd, 'private-sentinel')).stderr, /private-sentinel/u);
+});
+
+test('attention evidence stays per host and critical omissions block efficiency advice', () => {
+  const m = manifest();
+  const rows = sample(m);
+  const audit = { receipt: hash('audit-events'), interruptions: 2, repeatedQuestions: 1, missedAlerts: 1,
+    shown: 3, adopted: 2, verified: 1, counterexamples: 1 };
+  rows[1]!.audit = audit;
+  const result = study(m, rows);
+  const host = result.hosts[0]!;
+  assert.deepEqual(host.metrics!.all!.audit, { observed: 1, missing: 1, interruptions: 2,
+    repeatedQuestions: 1, missedAlerts: 1, shown: 3, adopted: 2, verified: 1, unknown: 1, counterexamples: 1 });
+  assert.equal(result.hosts[1]!.metrics!.all!.audit.observed, 0);
+  assert.equal(host.comparisons![0]!.comparable, false);
+  assert.equal(host.comparisons![0]!.reduction.ms, null);
+  assert.equal(host.comparisons![2]!.advice, null);
+  rows[0]!.audit = audit;
+  assert.throws(() => study(m, rows), /receipt/);
+  for (const invalid of [{ verified: 3 }, { adopted: 4 }, { repeatedQuestions: 3 }, { shown: -1 }, { missedAlerts: 0.5 }]) {
+    rows[0]!.audit = { ...audit, ...invalid };
+    assert.throws(() => study(m, rows), /Invalid delivery audit/);
+  }
+  rows[0]!.audit = { ...audit, receipt: hash('other-events'), missedAlerts: 0, repeatedQuestions: 0 };
+  audit.missedAlerts = 0;
+  assert.deepEqual(study(m, rows).hosts[0]!.comparisons![0]!.regressed, ['synthetic']);
+});
+
+test('complete observations keep denominators, reopened work and unreviewed attempts distinct', () => {
+  const m = manifest();
+  const rows = sample(m);
+  for (const [i,row] of rows.entries()) row.audit = {receipt:hash('attention-'+i), interruptions:1,
+    repeatedQuestions:0, missedAlerts:0, shown:0, adopted:0, verified:0, counterexamples:0};
+  assert.equal(study(m,rows).tracked,true);
+  rows[1]!.followUp!.rework = 1;
+  const host = study(m,rows).hosts[0]!;
+  assert.equal(host.metrics!.all!.firstAccepted,1);
+  assert.equal(host.metrics!.all!.reviewed,2);
+  assert.equal(host.comparisons![0]!.comparable,false);
+  for (const row of rows.filter(r=>r.arm==='all')) {
+    Object.assign(row.attempts[0]!,{review:'not-entered',receipt:null,exit:1});
+    row.followUp=null;
+  }
+  assert.equal(study(m,rows).hosts[0]!.metrics!.all!.firstAcceptanceRate,null);
 });

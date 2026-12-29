@@ -495,3 +495,7 @@ allTotals 统计全部配对的输入、缓存、输出、耗时和人工介入�
 `assessment.qualityAndCostImproved` 只描述本次观测。清单身份匹配、双方执行覆盖完整、双方均有成功任务且人工记录齐全时，若插件侧有新增通过、没有退步、每成功任务 Token 严格下降且人工介入均值未增加，返回 true。质量同时有进有退时质量记为 mixed，联合结论为 null。证据不足也返回 null，原因见 limitations。其他情况为 false。此处消耗以 Token 为代理指标，耗时另列，不能据此推算账单金额或因果收益。
 
 参见[隔离宿主配对实测和复算命令](docs/paired-observations/README.md)。
+
+交付研究可为每次运行附带 `audit`。用 `node src/delivery-study.ts plan` 查字段。receipt 是独立核对记录的唯一摘要。interruptions 只统计系统主动要求人切换注意力的次数，repeatedQuestions 只统计同一决定的重复提问，missedAlerts 统计关键漏报。shown、adopted、verified 按同一批展示中实际采用及有专项证据的动作逐层计数。counterexamples 单列。只传计数和摘要，不带正文或路径。
+
+只要一条观测提供 audit，全部宿主和组都要完整提供。关键漏报或缺失会阻止效率建议。未提供时只保留原研究范围，observed 为零意味着没有观测。每组的 reviewed 与 firstAccepted 是有验收结果和首次通过且跟踪无返工、无回归的运行次数，重复轮次不增加独立任务数。
