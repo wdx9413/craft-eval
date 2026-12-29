@@ -1,0 +1,31 @@
+README.md
+  s_09c26057bd5913::t_59d794105a2bd1 505-513,517-519,521-536
+src/delivery-study.ts
+  s_09c26057bd5913::t_b7a8f12d8f0beb 394-401,404-427,429-436,438-447,454-461,466
+src/delivery-trial.ts
+  s_09c26057bd5913::t_278806e26c4aa6 4-10,12-15,17-23,25-32,34-36,38-46,48-50,52-67,69-86
+src/plugin-tree.ts
+  s_09c26057bd5913::t_c3ddbca3c7b10b 38-39,41-45
+tests/delivery-study.test.ts
+  s_09c26057bd5913::t_ce4499a02a741c 261-266,268,415-417
+tests/delivery-trial.test.ts
+  s_09c26057bd5913::t_dd0719738de921 27,46,48-52
+tests/engineering-replay.test.ts
+  s_09c26057bd5913::t_8420441204bd1b 235
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "841e05c69d7b13b060a03a195565114f99bcf8e8",
+  "prompts": {},
+  "sessions": {
+    "s_09c26057bd5913": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c10e-da5c-7103-812b-b6f46c40a3b4",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
