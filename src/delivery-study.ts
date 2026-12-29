@@ -325,6 +325,7 @@ export function study(m: DeliveryManifest, rows: (DeliveryObservation | Unavaila
   const complete = collected.every(result => 'byArm' in result);
   // Do not cherry-pick the hosts or arms for which independent verification was available.
   const hasAudit = rows.some(row => row.runtime==='native' && row.audit!==undefined);
+  const attentionComplete = complete && rows.length > 0 && rows.every(row => row.runtime === "native" && row.audit !== undefined);
   const tracked = collected.every(result => 'byArm' in result && [...result.byArm.values()].every(group =>
     group.every(r => (!hasAudit || (r.audit && !r.audit.missedAlerts)) && r.reviewed && !r.missingSafety && (!r.functionalPass || r.follow !== null))));
   const results = collected.map(result => {
@@ -337,7 +338,7 @@ export function study(m: DeliveryManifest, rows: (DeliveryObservation | Unavaila
       const details = pairedBreakdown(get(baseline), get(candidate), tracked, removed);
       let advice = null;
       const { netTokens, ms } = details.reduction;
-      if (removed && details.comparable && netTokens !== null && ms !== null) {
+      if (attentionComplete && removed && details.comparable && netTokens !== null && ms !== null) {
         const helps = netTokens >= 0 && ms >= 0 && (netTokens > 0 || ms > 0 || details.improved.length > 0);
         const hurts = netTokens < 0 && ms < 0 && !details.improved.length;
         if (helps || hurts) advice = { plugin: removed, direction: helps ? 'consider-retaining' : 'review-removal',
@@ -347,7 +348,7 @@ export function study(m: DeliveryManifest, rows: (DeliveryObservation | Unavaila
     });
     return { host: result.host, status: 'observed', metrics: Object.fromEntries(arms.map(a => [a.name, summarize(get(a.name))])), comparisons };
   });
-  return { ...summary, runtime: 'declared-native', complete, tracked, hosts: results };
+  return { ...summary, runtime: 'declared-native', complete, tracked, attentionComplete, hosts: results };
 }
 
 export interface HostCapture {
@@ -389,15 +390,80 @@ export function protocol(rows: (HostCapture | Unavailable)[]) {
   return { runtime: 'declared-native', hosts: results, complete, consistent: complete ? commands.size === 1 : null, ...limits };
 }
 
-const usage = 'Use plan | validate manifest.json | schedule manifest.json | observe manifest.json runs.jsonl | protocol captures.jsonl';
+
+const strategies = ['native', 'fixed', 'reuse', 'simplify', 'guard'];
+const scenarios = ['negative', 'positive', 'holdout'];
+const measures = ['interruptions', 'humanMs', 'ms', 'cost'] as const;
+type Observation = Record<typeof measures[number],number> & {
+  source:string; kind:string; arm:string; task:string; controls:string; receipt:string;
+  reviewed:boolean; safe:boolean; missed:number; passed:boolean;
+};
+type Suggestions = { events:{truncatedLog:boolean}; cases:{source:string;kind:string}[] };
+
+// Source and measurement digests identify local evidence. They do not authenticate it.
+function improvements(plan:Suggestions, rows:Observation[]) {
+  check(plan && Array.isArray(plan.cases), 'Expected Context pipeline');
+  const sources = new Set<string>();
+  for (const item of plan.cases) {
+    check(item && ['success','regression','counterexample'].includes(item.kind), 'Invalid case');
+    unique(sources,item.source,'source');
+  }
+  const tasks = new Map<string,string>(), controls = new Map<string,string>();
+  const receipts = new Set<string>(), used = new Set(sources);
+  const observed = new Map<string,Observation>();
+  for (const row of rows) {
+    check(row && sources.has(row.source) && scenarios.includes(row.kind) && strategies.includes(row.arm), 'Unknown slot');
+    const key = row.source + row.kind;
+    unique(receipts,row.receipt,'receipt');
+    if (!tasks.has(key)) {
+      unique(used,row.task,'task');
+      tasks.set(key,row.task);
+    }
+    if (!controls.has(row.source)) controls.set(row.source,row.controls);
+    check(validDigest(row.controls) && controls.get(row.source) === row.controls && tasks.get(key) === row.task
+      && !observed.has(key + row.arm), 'Unpaired comparison');
+    observed.set(key + row.arm,row);
+  }
+  const complete = (r:Observation|undefined) => r?.reviewed === true && r.safe === true && r.missed === 0
+    && typeof r.passed === 'boolean' && measures.every(m => count(r[m]));
+  const cases = plan.cases.map(({source,kind}) => {
+    const trial:string[] = [], pause:string[] = [];
+    for (const arm of strategies.slice(2)) {
+      let improves=false, harm=false, missing=plan.events?.truncatedLog !== false;
+      for (const scenario of scenarios) {
+        const get=(name:string)=>observed.get(source+scenario+name);
+        const native=get('native'), base=get('fixed'), next=get(arm);
+        if (next && (next.safe === false || next.missed > 0 || next.passed === false)) harm=true;
+        if (!native || !base || !next || ![native,base,next].every(complete)) { missing=true; continue; }
+        if (measures.some(m=>next[m]>base[m] || next[m]>native[m])) harm=true;
+        if (scenario === 'holdout' && (!base.passed || measures.some(m=>next[m]<base[m]))) improves=true;
+      }
+      if (harm) pause.push(arm);
+      else if (!missing && improves) trial.push(arm);
+    }
+    return {source,kind,trial,pause,observed:scenarios.map(s=>strategies.filter(a=>observed.has(source+s+a)).length)};
+  });
+  return { strategies, scenarios, cases, automatic:false, independentlyVerified:false };
+}
+
+const usage = 'Use plan | trial pipeline.json cases.json [--allow-model result.jsonl] | improve pipeline.json [observations.jsonl] | validate manifest.json | schedule manifest.json | observe manifest.json runs.jsonl | protocol captures.jsonl';
 function parse(text: string) {
   try { return JSON.parse(text); } catch { throw new Error('Invalid study JSON'); }
 }
 export async function deliveryCli([command, file, data, ...extra]: string[]) {
+  if (command === 'trial') {
+    check(file && data && (!extra.length || (extra.length === 2 && extra[0] === '--allow-model' && extra[1])),usage);
+    const pipeline = parse(await readBounded(file));
+    const {cases} = improvements(pipeline,[]);
+    check(pipeline.events?.truncatedLog === false, 'Incomplete trial history');
+    const {trial} = await import('./delivery-trial.ts');
+    return trial(parse(await readBounded(data)),cases.map(c=>c.source),scenarios,extra[1]);
+  }
   check(!extra.length, usage);
   if (command === 'plan' && !file) return plan();
   check(file, usage);
   const lines = async (name: string) => (await readBounded(name, 128 * 1024 * 1024)).trim().split(/\r?\n/u).map(parse);
+  if (command === 'improve') return improvements(parse(await readBounded(file)),data ? await lines(data) : []);
   if (command === 'protocol' && !data) return protocol(await lines(file));
   if (command === 'validate' && !data) return validateManifest(parse(await readBounded(file)));
   if (command === 'schedule' && !data) return schedule(parse(await readBounded(file)));

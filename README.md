@@ -499,3 +499,38 @@ allTotals 统计全部配对的输入、缓存、输出、耗时和人工介入�
 交付研究可为每次运行附带 `audit`。用 `node src/delivery-study.ts plan` 查字段。receipt 是独立核对记录的唯一摘要。interruptions 只统计系统主动要求人切换注意力的次数，repeatedQuestions 只统计同一决定的重复提问，missedAlerts 统计关键漏报。shown、adopted、verified 按同一批展示中实际采用及有专项证据的动作逐层计数。counterexamples 单列。只传计数和摘要，不带正文或路径。
 
 只要一条观测提供 audit，全部宿主和组都要完整提供。关键漏报或缺失会阻止效率建议。未提供时只保留原研究范围，observed 为零意味着没有观测。每组的 reviewed 与 firstAccepted 是有验收结果和首次通过且跟踪无返工、无回归的运行次数，重复轮次不增加独立任务数。
+
+### 比较复盘候选
+
+用 Context 的 `pipeline --read-only` 生成本机 JSON，再执行 `node src/delivery-study.ts improve pipeline.json`。每个来源对应一个历史成功、失败或反例。只导出摘要指针，具体操作和预期在原边界复核。旧来源撤销或变化后重新取数，禁止复用旧结论。
+
+对同一宿主，准备正例 positive、不适用反例 negative 和独立样本 holdout。对每个样本运行原生 native、固定流程 fixed、复用已有能力 reuse、删减步骤 simplify 和附加检查 guard。用 `node src/delivery-study.ts improve pipeline.json observations.jsonl` 比较。每行字段如下。
+
+- source 取自候选，kind 指样本，arm 指方法。task 是样本摘要，controls 是宿主、模型、预算及条件摘要，receipt 是独立验收凭据摘要。均为 64 位小写十六进制。不同样本不能共用任务或凭据。
+- reviewed、safe、passed 为布尔值。missed、interruptions、humanMs、ms、cost 为非负整数，费用统一用同币种微单位。缺测不要填零。
+- trial 只给独立样本优于固定流程且任一场景都未增加两组基线负担的方案。pause 表示观察到风险或退化。没有试用建议的情形包括缺测、日志截断或无提升。只做本地比较，不启动模型、不签发、不自动推广。
+
+`observe` 另用于多宿主插件消融。全部缺少注意力观测时仅保留技术指标，不能据此推荐插件取舍。
+
+### 生成候选并离线核对试验范围
+
+先构建 Eval。在仓库外的私有目录中指定编译后的 delivery-study.js，用 `trial pipeline.json cases.json` 预览调用上限。该命令只做本地校验。cases.json 示例中的 source 换成 pipeline 里当前有效的来源摘要。model 与 endpoint 必须和本机 Eval 配置完全一致，文件不能修改路由。
+
+```json
+{
+  "source": "替换为来源摘要",
+  "goal": "判断是否需要人工复核，只回答需要或无需",
+  "current": "有缺失项时需要复核",
+  "model": "替换为当前模型",
+  "endpoint": "http://127.0.0.1:8000/v1",
+  "examples": {
+    "positive": {"input": "必填证据为空", "expected": "需要"},
+    "negative": {"input": "只有可选备注为空", "expected": "无需"},
+    "holdout": {"input": "已登记证据过期", "expected": "需要"}
+  }
+}
+```
+
+仅在数据已脱敏且模型、费用和发送范围已获授权后，执行 `node "$EVAL_DIR/dist/src/delivery-study.js" trial pipeline.json cases.json --allow-model observations.jsonl`。EVAL_DIR 指向本机 Eval 仓库。生成时只发送目标和原规则。随后逐题发送目标、对应规则和单题输入，不发送预期答案。独立性需人工核实。每次最多 16 个请求，每个最多 1024 个输出 token。输入另计费。仅比较文本，模型无工具，也不执行生成的命令。
+
+文件名只接受当前目录内未使用的英文、数字、下划线或短横线加 .jsonl。文件权限 0600，包含生成规则和答复，按不可信的本地私有数据处理。失败时不要使用残留文件。生成开销单列。去掉答复首尾空白后按全文匹配，运行摘要不能替代独立验收。核对每条答复后在副本中补齐实际观测、reviewed 和独立验收 receipt，再用 improve 比较。缺测保留 null。各候选分别比较两组基线，等价候选、退化方案和缺少自身独立证据的方案不会获得试用建议。

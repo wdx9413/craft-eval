@@ -174,7 +174,7 @@ export function createFetchTransport(options: FetchTransportOptions = {}): Model
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         let retryable = true;
         try {
-          const response = await fetchImpl(outbound.url, { method: "POST", headers, body: JSON.stringify(outbound.body), signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal });
+          const response = await fetchImpl(outbound.url, { method: "POST", redirect: "error", headers, body: JSON.stringify(outbound.body), signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal });
           const body = await readModelResponse(response, maxResponseBytes);
           signal?.throwIfAborted();
           if (response.ok) {

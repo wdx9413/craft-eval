@@ -35,9 +35,14 @@ export function checkPluginTree(repository: string, build: string) {
   for (const name of names) {
     const root = path.join(build, name);
     if (!lstatSync(root).isDirectory()) throw Error(`Unexpected build path ${name}`);
-    const entries = readdirSync(root, { recursive: true, withFileTypes: true });
+    // Recursive readdir can descend through a directory link before we check its type.
+    const entries = readdirSync(root, { withFileTypes: true });
     for (const entry of entries) {
-      if (entry.isDirectory()) continue;
+      if (entry.isDirectory()) {
+        const nested = path.join(entry.parentPath, entry.name);
+        for (const child of readdirSync(nested, { withFileTypes: true })) entries.push(child);
+        continue;
+      }
       if (!entry.isFile()) throw Error('Unexpected build link');
       const full = path.join(entry.parentPath, entry.name);
       const file = 'plugins/' + path.relative(build, full).split(path.sep).join('/');

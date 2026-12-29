@@ -85,7 +85,7 @@ function replay(mode: 'on' | 'off', t: test.TestContext) {
   const actual = events.filter((e) => e.cmd === 'expand');
   assert.equal(actual.length, expansions);
   assert.equal(actual.reduce((n, e) => n + e.metrics.expanded_chars, 0), expandedChars);
-  assert.equal(events.some((e) => e.metrics.retention_bonus_lines > 0), mode === 'on');
+  assert.equal(events.some((e) => e.cmd === 'slim' && e.metrics?.retention_bonus_lines > 0), mode === 'on');
   assert.deepEqual(results.map((r) => r.needsRead), [true, true, mode === 'off', true]);
   return {
     mode,

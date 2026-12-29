@@ -39,7 +39,8 @@ function captures(): HostCapture[] {
     const raw = ['git log --grep=fixture', 'example.invalid'].join('@');
     const masked = 'git log --grep=f******@example.invalid';
     const response = host === 'antigravity' ? { overwrite: { CommandLine: masked } }
-      : { hookSpecificOutput: { updatedInput: { command: masked } } };
+      : { hookSpecificOutput: { ...(host === 'codex' ? { hookEventName: 'PreToolUse', permissionDecision: 'allow' } : {}),
+          updatedInput: { command: masked } } };
     const steps = [{ plugin: 'datasec', command: raw, response },
       { plugin: 'slim', command: i ? raw : masked, response: {} },
       { plugin: 'super-code', command: i ? raw : masked, response: {} }];
@@ -257,7 +258,14 @@ test('task and category effects, gaps and optional advice require the specific r
       attempt.input = 5;
     }
   }
+  const technical = study(m, rows);
+  assert.equal(technical.attentionComplete, false);
+  assert.ok(technical.hosts.every(h => h.comparisons!.every(c => c.advice === null)));
+  assert.equal(technical.hosts[0]!.comparisons![0]!.reduction.netTokens, 0.25);
+  for (const [i, row] of rows.entries()) row.audit = { receipt: hash('audit-' + i), interruptions: 1,
+    repeatedQuestions: 0, missedAlerts: 0, shown: 0, adopted: 0, verified: 0, counterexamples: 0 };
   const result = study(m, rows);
+  assert.equal(result.attentionComplete, true);
   const comparisons = result.hosts[0]!.comparisons!;
   const overall = comparisons[0]!;
   assert.equal(result.tracked, true);
@@ -381,4 +389,39 @@ test('complete observations keep denominators, reopened work and unreviewed atte
     row.followUp=null;
   }
   assert.equal(study(m,rows).hosts[0]!.metrics!.all!.firstAcceptanceRate,null);
+});
+
+test('review plans require real source links and only isolated matched evidence can suggest a trial', async t => {
+  const tmp = mkdtempSync(join(tmpdir(),'study-'));
+  t.after(()=>rmSync(tmp,{recursive:true,force:true}));
+  const source=hash('previous incident');
+  const file=join(tmp,'cases.json');
+  writeFileSync(file, JSON.stringify({events:{truncatedLog:false}, cases:[{source,kind:'regression'}]}));
+  const plan=await deliveryCli(['improve',file]) as any;
+  assert.equal(plan.automatic,false);
+  assert.equal(plan.cases[0].source,source);
+  const rows=join(tmp,'observations.jsonl');
+  const groups=['native','fixed','reuse','simplify','guard'];
+  const samples=['negative','positive','holdout'].flatMap(kind=>groups.map(arm=>({
+    source, kind, arm, task:hash(kind), controls:hash('same'), receipt:hash(kind+arm),
+    reviewed:true, safe:true, missed:0, interruptions:1, humanMs:10, cost:3,
+    passed:arm!=='native', ms:arm==='reuse'?1:2
+  })));
+  const run=async (input:unknown[])=>{
+    writeFileSync(rows,encode(input));
+    return (await deliveryCli(['improve',file,rows]) as any).cases[0];
+  };
+  assert.deepEqual((await run(samples)).trial,['reuse']);
+  assert.deepEqual((await run(samples.slice(1))).trial,[]);
+  assert.deepEqual((await run(samples.map(s=>s.arm==='native'?{...s,ms:0,passed:true}:s))).trial,[]);
+  assert.deepEqual((await run(samples.map(s=>s.kind==='holdout'?{...s,ms:2}:s))).trial,[]);
+  for(const patch of [{safe:false},{missed:1},{interruptions:2},{passed:false},{reviewed:false},{humanMs:undefined},{cost:4}]){
+    const input=samples.map((row,i)=>i===2?{...row,...patch}:row);
+    assert.deepEqual((await run(input)).trial,[]);
+  }
+  for(const patch of [{controls:hash('other')},{task:source},{task:hash('holdout')},{receipt:samples[1]!.receipt}])
+    await assert.rejects(run(samples.map((row,i)=>i===0?{...row,...patch}:row)));
+  await assert.rejects(run([...samples,samples[0]]));
+  writeFileSync(file,JSON.stringify({...plan,events:{truncatedLog:true}}));
+  assert.deepEqual((await run(samples)).trial,[]);
 });

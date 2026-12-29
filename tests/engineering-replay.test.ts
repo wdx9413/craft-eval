@@ -232,6 +232,7 @@ test('three packaged hosts share one adoption and a real local test receipt, wit
   const { entry } = ctx('upsert', '--member', 'experience', '--kind', 'procedure', '--summary', 'orchid retry',
     '--conclusion', 'retry orchid', '--boundary', 'local', '--verify', 'check retry count', '--verified', '--confirm-user');
   env.SC_TASK_ID = 'shared-usage';
+  env.SC_SESSION_ID = 'shared';
   for (const host of ['claude', 'codex', 'antigravity']) {
     const payload = JSON.stringify({ cwd: root, prompt: 'orchid', lastUserInput: 'orchid', workspacePaths: [root], session_id: 'shared' });
     assert.match(invoke('context', 'craft-ctx-hook', [host], payload), /orchid/u);
