@@ -16,7 +16,7 @@ for (const host of ['claude', 'codex', 'antigravity']) {
     const masked = 'git log --grep=f******@example.invalid';
     const raw = ['git log --grep=fixture', 'example.invalid'].join('@');
     const reply = ag ? { overwrite: { CommandLine: masked } } : {
-      hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { command: masked } },
+      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: host === 'codex' ? 'allow' : undefined, updatedInput: { command: masked } },
     };
     const run = (order: string[]) => {
       const received: string[] = [];
@@ -47,3 +47,17 @@ for (const host of ['claude', 'codex', 'antigravity']) {
     assert.throws(() => replayPreToolUse(host, ['slim'], 'sandbox', () => reply), /PreToolUse/u);
   });
 }
+
+test('Codex allow is bound to the exact DataSec command rewrite', () => {
+  const updatedInput = { command: 'git log --grep=f*@example.invalid' };
+  const valid = { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput };
+  const check = (host: string, plugin: string, hookSpecificOutput: object) =>
+    replayPreToolUse(host, [plugin], 'sandbox', () => ({ hookSpecificOutput }));
+  for (const change of [{ permissionDecision: undefined }, { permissionDecision: 'deny' },
+    { hookEventName: 'Other' }, { updatedInput: { ...updatedInput, extra: true } },
+    { updatedInput: { command: updatedInput.command + ' --all' } }]) {
+    assert.throws(() => check('codex', 'datasec', { ...valid, ...change }), /PreToolUse/u);
+  }
+  assert.throws(() => check('claude', 'datasec', valid), /PreToolUse/u);
+  assert.throws(() => check('codex', 'slim', { permissionDecision: 'allow' }), /PreToolUse/u);
+});

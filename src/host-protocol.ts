@@ -11,7 +11,7 @@ export const contact = ['fixture', 'example.invalid'].join('@');
 const command = 'git log --grep=' + contact;
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 
-// The fixture is harmless. Rewriting it must leave the host's approval policy intact.
+// Codex requires allow for this specific masked rewrite. Native approval is not tested here.
 export function replayPreToolUse(host: string, group: string[], cwd: string,
   invoke: (plugin: string, input: string) => unknown) {
   const ag = host === 'antigravity';
@@ -27,8 +27,12 @@ export function replayPreToolUse(host: string, group: string[], cwd: string,
       hookSpecificOutput?: { permissionDecision?: unknown; updatedInput?: { command?: string }; hookEventName?: string };
     };
     const specific = response?.hookSpecificOutput;
+    const codexRewrite = host === 'codex' && plugin === 'datasec';
     if (!response || typeof response !== 'object' || Array.isArray(response) || response.continue === false
-      || response.decision !== undefined || response.permissionDecision !== undefined || specific?.permissionDecision !== undefined
+      || response.decision !== undefined || response.permissionDecision !== undefined
+      || specific?.permissionDecision !== (codexRewrite ? 'allow' : undefined)
+      || (codexRewrite && (specific?.hookEventName !== 'PreToolUse'
+        || Object.keys(specific.updatedInput ?? {}).join() !== 'command'))
       || (ag ? specific !== undefined : response.overwrite !== undefined)
       || (specific?.hookEventName !== undefined && specific.hookEventName !== 'PreToolUse')
       || JSON.stringify(response).includes(contact)) throw new Error(`Invalid ${host}/${plugin} PreToolUse response`);

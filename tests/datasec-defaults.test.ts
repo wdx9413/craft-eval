@@ -6,8 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 // Real packaged hooks with synthetic host envelopes. This checks protocol behavior only.
-// ADR-0004/0005: DataSec redacts in place and NEVER emits permission decisions
-// (no PreToolUse deny, no UserPromptSubmit block, no Antigravity decision:"deny").
+// Codex pairs updatedInput with allow. Unchanged requests must never emit it.
 for (const host of ['codex', 'claude', 'antigravity']) {
   test(host + ' redacts contact text in place while extra rules and attachment checks are opt-in', (t) => {
     const cwd = mkdtempSync(join(tmpdir(), 'contact-check-'));
@@ -39,9 +38,10 @@ for (const host of ['codex', 'claude', 'antigravity']) {
         ? { hookEventName: preEvent, workspacePaths: [cwd], conversationId: 'c1', toolCall: { name: 'run_command', args: { CommandLine: `echo ${text}` } }, ...extra }
         : { hook_event_name: preEvent, cwd, session_id: 's1', tool_name: 'Bash', tool_input: { command: `echo ${text}` }, ...extra };
       const out = invoke(preEvent, payload, settings);
-      // Never return permission decisions on PreToolUse.
+      const rewritten = host === 'codex' && out.hookSpecificOutput?.updatedInput?.command !== undefined;
       assert.equal(out.decision, undefined, JSON.stringify(out));
-      assert.equal(out.hookSpecificOutput?.permissionDecision, undefined, JSON.stringify(out));
+      assert.equal(out.permissionDecision, undefined);
+      assert.equal(out.hookSpecificOutput?.permissionDecision, rewritten ? 'allow' : undefined, JSON.stringify(out));
       return out;
     };
     const postText = (text: string, settings = {}) => {
