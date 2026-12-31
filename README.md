@@ -2,6 +2,10 @@
 
 独立的评测执行器，面向软件、Agent、Skill、Procedure 四类 `subject_kind`（`subject_kind` 取值受 `SUPPORTED_SUBJECT_KINDS` 约束；执行器对四者复用同一套"复制工作区 → 受信任本地命令 → 退出码/文件状态/Host 轨迹判分"路径，不按类别分派专用执行逻辑）。`procedure` 是进化提案主题：Experience 产出的 Workflow/Procedure draft，必须经 `held_out` 分区与独立 `approved_by` 门禁后才可晋级，详见 `examples/procedure-suite.json`。一份版本化 Suite 定义任务与判据，一份 Subject 定义被测版本，一份 Runtime 固定环境、预算、Host、模型和工具。每个任务在复制的工作区中调用**受信任的本地命令**，从退出码、文件状态和 Host 轨迹判分；结果按 Run 分目录保存，不依赖共享数据库。
 
+## 与工作台和插件的分工
+
+本仓可以直接运行受信任的本地评测命令。Workbench 负责真实工作的调度和接力，交付过程中的模型复核与人工反馈各自保留。Eval 使用指定输入和独立判据回放正常场景与反例。只有选择跨仓集成测试时才需要相应的插件构建或个人工具。一次目标跨工具、多次重试或开启新会话，都不能算成新增的独立通过样本。
+
 ## 进程与输出边界
 
 `runSuite` 的 `signal` 取消正在执行的工作，`max_output_bytes` 限制每个适配命令或模型裁判的 stdout/stderr 合计，默认 8 MiB。裁判超限记为 `judge_error` / `output_limit`，属于不确定结果，不按低分或通过处理；评分脚本只保留已有的有限诊断输出。

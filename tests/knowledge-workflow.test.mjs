@@ -35,7 +35,8 @@ test('单项配置独立回退，任务指定值优先',t=>{
   const {root,run}=fixture(t);
   mkdirSync(join(root,'.super-code'));
   writeFileSync(join(root,'.super-code/policy.json'),JSON.stringify({coverage:{lineThreshold:91}}));
-  assert.deepEqual(run('classify').thresholds,{lineThreshold:91,branchThreshold:100});
+  assert.deepEqual(run('classify').thresholds,{lineThreshold:91,branchThreshold:85});
+  assert.deepEqual(run('classify',['--coverage-risk','critical']).thresholds,{lineThreshold:100,branchThreshold:100});
   assert.deepEqual(run('classify',['--line-threshold','95','--branch-threshold','87']).thresholds,
     {lineThreshold:95,branchThreshold:87});
 });
@@ -160,11 +161,12 @@ test('作者不能冒充独立产品验收者',async t=>{
     '--files','order.js,test-order.js','--acceptance','创建订单']);
   writeFileSync(join(root,'order.js'),'export const count=1;');
   writeFileSync(join(root,'test-order.js'),'import assert from "node:assert";assert.equal(1,1);');
-  const {recordDelivery}=await import('../../craft-capability/craft-super-code/scripts/lib/delivery.mjs');
-  const actor=process.env.SC_SESSION_ID || 'author';
+  // Keep classification, implementation and QA in the same isolated home.
+  const deliver=(action,rows,status=0)=>run('craft-delivery',[action,'--task-id','orders',
+    '--actor','author','--data',JSON.stringify(rows)],status);
   const row={item:'创建订单',files:['order.js'],tests:['test-order.js'],entry:'调用创建入口',expected:'订单数量加一'};
-  recordDelivery(root,'orders','map',actor,[row]);
-  assert.throws(()=>recordDelivery(root,'orders','qa',actor,[{item:row.item,result:'pass'}]),/Independent actor/);
+  assert.equal(deliver('map',[row]).recorded,'map');
+  assert.match(deliver('qa',[{item:row.item,result:'pass'}],2),/Independent actor/);
 });
 
 test('同名文件跨仓隔离，来源撤销会影响派生规则',t=>{

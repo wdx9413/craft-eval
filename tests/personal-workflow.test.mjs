@@ -217,6 +217,11 @@ test('打包的 Context 与正式笔记库共用名称，分开确认草稿和�
   assert.equal(saved.committed, false);
   assert.equal(saved.pushed, false);
   assert.deepEqual(JSON.parse(notes('review-queue')), [{ key: 'practice', reason: 'trial', due: null }]);
+  assert.doesNotMatch(notes('library', '试讲检验'), /practice/u);
+  const published = join(library, 'notes/craft', publish.file);
+  const pending = readFileSync(published, 'utf8');
+  writeFileSync(published, pending.replace('状态 待验证。', '状态：已验证。'));
+  assert.deepEqual(JSON.parse(notes('review-queue')), []);
   assert.match(notes('library', '试讲检验'), /practice/u);
   draft('existing');
   const before = curate(0, 'plan');
@@ -227,5 +232,19 @@ test('打包的 Context 与正式笔记库共用名称，分开确认草稿和�
   curate(1, 'apply', '--plan', before.planId, '--confirm-personal');
   assert.equal(existsSync(join(library, 'local/craft', before.file)), false);
   assert.deepEqual(readFileSync(existing), original);
+  // Use the public shelf of the same isolated fixture for both readers.
+  writeFileSync(join(data, 'config/context-sources.json'), JSON.stringify({sources:[{
+    id: 'brain', provider: 'local_dir', mode: 'read_only', tier: 'personal',
+    scope: 'global', root: library, folder: 'notes'
+  }]}));
+  for (const [status, visible] of [['- **状态**：待验证（新反例）', false], ['状态：已验证。', true]]) {
+    writeFileSync(published, pending.replace('状态 待验证。', status));
+    const result = spawnSync(process.execPath, [join(build, 'craft-context/bin/craft-ctx.mjs'),
+      'search', '试讲检验', '--source', 'brain', '--json'], {...options, cwd: project,
+      env: {...options.env, CRAFT_DATA_DIR: data, CRAFT_TRACE: 'off'}});
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    assert.deepEqual(JSON.parse(result.stdout).items.map(item => item.document), visible ? ['craft/' + publish.file] : []);
+    assert.equal(notes('library', '试讲检验').includes('practice'), visible);
+  }
   assert.deepEqual(JSON.parse(run(['--root', join(library, 'local'), 'audit'])), []);
 });

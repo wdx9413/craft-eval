@@ -10,7 +10,7 @@ import { matrix } from '../autonomy.mjs';
 const market = fs.realpathSync(process.argv[2]);
 const release = JSON.parse(fs.readFileSync(path.join(market, 'release.json')));
 const roles = matrix.find((row) => row.name === 'all').available;
-const docs = fs.readFileSync(path.resolve(import.meta.dirname, '../../../craft-capability/docs/advice.md'), 'utf8');
+const docs = fs.readFileSync(path.resolve(import.meta.dirname, '../../../craft-capability/docs/advice.md'), 'utf8').replace(/\r\n/g, '\n');
 const samples = [...docs.matchAll(/\x60{3}json\n([\s\S]*?)\n\x60{3}/gu)].map((match) => JSON.parse(match[1]));
 assert.equal(samples.length, roles.length);
 const inputs = Object.fromEntries(roles.map((role, index) => [role, samples[index]]));
