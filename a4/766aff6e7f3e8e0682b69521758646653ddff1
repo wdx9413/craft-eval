@@ -1,0 +1,19 @@
+tests/personal-workflow.test.mjs
+  s_a9dab985d971eb::t_45b0d2a151899f 220-224,235-248
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "a4766aff6e7f3e8e0682b69521758646653ddff1",
+  "prompts": {},
+  "sessions": {
+    "s_a9dab985d971eb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c85c-5b9b-72c1-b64a-86ac92404ab7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
