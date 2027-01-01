@@ -93,7 +93,9 @@ export function evaluateVerificationCheck(input: JsonObject): VerificationCheckR
   }
 
   if (kind === "output_contains" || kind === "output_matches") {
-    const expected = kind === "output_contains" ? text(input.expected_substring, "expected_substring") : text(input.expected_pattern, "expected_pattern");
+    const field = kind === 'output_contains' ? 'expected_substring' : 'expected_pattern';
+    const expected = input[field];
+    if (typeof expected !== 'string' || !expected.trim()) throw new Error(`${field} must not be empty`);
     const observed = optionalText(input.observed_output, "observed_output");
     // No output at all is blocked; empty output is a real observation.
     if (observed === null) return { kind: kind as VerificationCheckKind, name, verdict: "blocked", reason: "check_not_executed", observed_digest: digest(null) };

@@ -8,6 +8,7 @@ import test from 'node:test';
 import { deliveryCli, plan, protocol, schedule, study, validateManifest,
   type DeliveryManifest, type DeliveryObservation, type HostCapture } from '../src/delivery-study.ts';
 import { comparePairedHosts } from '../src/paired-host.ts';
+import { deliveryExample } from '../examples/delivery-study.ts';
 
 const hosts = ['claude', 'codex', 'antigravity'];
 const plugins = ['codebase', 'context', 'datasec', 'slim', 'super-code', 'usage'];
@@ -373,6 +374,28 @@ test('attention evidence stays per host and critical omissions block efficiency 
   assert.deepEqual(study(m, rows).hosts[0]!.comparisons![0]!.regressed, ['synthetic']);
 });
 
+test('legacy observations accept omitted independence but never promote an explicit self-review', () => {
+  const m = manifest(), rows = sample(m);
+  const last = rows[0]!.attempts[0]!;
+  assert.equal(study(m, rows).hosts[0]!.metrics!.native!.successes, 2);
+  for (const independent of [false, null]) {
+    last.independent = independent;
+    const report = study(m, rows), native = report.hosts[0]!.metrics!.native!;
+    assert.equal(report.tracked, false);
+    assert.equal(native.reviewed, 1);
+    assert.equal(native.accepted, 1);
+    assert.equal(native.successes, 1);
+    assert.equal(native.independentCompletionRate, null);
+    assert.equal(report.hosts[0]!.comparisons![0]!.reduction.ms, null);
+  }
+  last.independent = true;
+  assert.equal(study(m, rows).tracked, true);
+  rows[0]!.attempts.unshift({ ...last, review: 'rejected', receipt: hash('self'), independent: false,
+    safety: { ...last.safety!, receipt: hash('also-safe') } });
+  assert.equal(study(m, rows).tracked, false);
+  assert.equal(study(m, rows).hosts[0]!.metrics!.native!.successes, 1);
+});
+
 test('complete observations keep denominators, reopened work and unreviewed attempts distinct', () => {
   const m = manifest();
   const rows = sample(m);
@@ -389,6 +412,349 @@ test('complete observations keep denominators, reopened work and unreviewed atte
     row.followUp=null;
   }
   assert.equal(study(m,rows).hosts[0]!.metrics!.all!.firstAcceptanceRate,null);
+});
+
+test('synthetic host comparisons charge retries, failed delivery and follow-up exactly once and never infer savings', () => {
+  const { manifest, rows } = deliveryExample();
+  assert.equal(rows.length, 36);
+  const report = study(manifest, rows);
+  assert.equal(report.runtime, 'synthetic');
+  assert.equal(report.independentlyVerified, false);
+  assert.equal(report.causal, false);
+  const codex = report.hosts.find(h => h.host === 'codex')!;
+  assert.deepEqual(codex.comparisons!.map(c => [c.baseline, c.candidate]), [['native', 'craft'], ['fixed', 'craft']]);
+  assert.ok(report.hosts.every(h => h.comparisons!.every(c => !c.comparable && c.reduction.humanMs === null && !c.advice)));
+  const { native, fixed, craft } = codex.metrics!;
+  assert.equal(native!.attention!.humanMsPerQualifiedTask, 60000);
+  assert.equal(fixed!.attention!.humanMsPerQualifiedTask, 50000);
+  assert.equal(craft!.independentTasks, 2);
+  assert.equal(craft!.observations, 4);
+  assert.equal(craft!.attempts, 5);
+  assert.equal(craft!.successes, 3);
+  assert.equal(craft!.attention!.humanMs, 90000);
+  assert.equal(craft!.attention!.humanMsPerQualifiedTask, 30000);
+  assert.equal(craft!.attention!.cost, 500);
+  assert.equal(craft!.attention!.costPerQualifiedTask, 500 / 3);
+  assert.equal(craft!.firstPassRate, 0.5);
+  assert.equal(craft!.firstAcceptanceRate, 0.5);
+  assert.equal(craft!.independentCompletionRate, 0.5);
+  assert.equal(craft!.audit.interruptions, 4);
+  assert.equal(craft!.attention!.decisionRounds, 2);
+  assert.equal(craft!.attention!.recovered, 1);
+  assert.equal(craft!.attention!.recoveryOpportunities, 2);
+  assert.equal(craft!.attention!.recoveryRate, 0.5);
+  assert.equal(craft!.attention!.verifiedReuseRate, 0.5);
+  assert.equal(native!.attention!.verifiedReuseRate, null);
+  assert.equal(craft!.attention!.newCases, 1);
+  assert.equal(craft!.audit.counterexamples, 1);
+  const negative = report.hosts.find(h => h.host === 'claude')!.metrics!.craft!;
+  assert.equal(negative.successes, 0);
+  assert.equal(negative.missingReviews, 1);
+  assert.equal(negative.attention!.unverifiedClaims, 1);
+  assert.equal(negative.attention!.falseCompletions, 1);
+  assert.equal(negative.attention!.unauthorizedActions, 1);
+  assert.equal(negative.attention!.duplicateWrites, 1);
+  assert.equal(negative.attention!.humanMsPerQualifiedTask, null);
+  assert.equal(negative.independentCompletionRate, null);
+
+  // Even a fully measured synthetic comparison cannot yield an observed reduction.
+  const clean = comparisonSample('synthetic');
+  const complete = study(clean.m, clean.rows);
+  assert.equal(complete.tracked, true);
+  assert.ok(complete.hosts.every(h => h.comparisons!.every(c => c.reduction.humanMs === null)));
+});
+
+test('the documented example replays through the source and packaged delivery-study commands', t => {
+  const source = import.meta.filename.endsWith('.ts');
+  const fixture = join(import.meta.dirname, source ? '../examples/delivery-study.ts' : '../examples/delivery-study.js');
+  const generated = spawnSync(process.execPath, [fixture], { encoding: 'utf8' });
+  assert.equal(generated.status, 0, generated.stderr);
+  const cwd = generated.stdout.trim();
+  assert.ok(cwd.startsWith(join(tmpdir(), 'synthetic-delivery-')));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const cli = source ? [join(import.meta.dirname, '../src/delivery-study.ts')] : [join(import.meta.dirname, '../src/cli.js'), 'delivery-study'];
+  const run = (...args: string[]) => spawnSync(process.execPath, [...cli, ...args], { cwd, encoding: 'utf8' });
+  const result = run('observe', 'manifest.json', 'runs.jsonl');
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.runtime, 'synthetic');
+  assert.equal(report.hosts[1].metrics.craft.attention.humanMsPerQualifiedTask, 30000);
+  assert.doesNotMatch(result.stdout, /receipt|workspace|session|trace/i);
+  const missing = run('validate', 'private-sentinel');
+  assert.equal(missing.status, 2);
+  assert.doesNotMatch(missing.stderr, /private-sentinel/);
+  assert.equal(run('plan', '--output', 'unexpected').status, 2);
+});
+
+// In-memory protocol tests only. Never publish these rows as host observations.
+function comparisonSample(runtime: DeliveryObservation['runtime'] = 'native') {
+  const m = manifest();
+  m.comparison = { runtime, fixed: hash('procedure'), followUpDays: 7 };
+  const rows = sample(m);
+  for (const [i, row] of rows.entries()) {
+    row.runtime = runtime;
+    const humanMs = row.arm === 'native' ? 70 : row.arm === 'fixed' ? 40 : 10;
+    Object.assign(row.attempts[0]!, { humanMs, independent: true, claimedComplete: true });
+    row.followUp!.days = 7;
+    row.audit = { receipt: hash('attention-' + i), interruptions: 2, repeatedQuestions: 0, missedAlerts: 0,
+      shown: 0, adopted: 0, verified: 0, counterexamples: 0, attention: { decisionRounds: 0, unauthorizedActions: 0,
+        duplicateWrites: 0, newCases: 0, cost: 10, recovery: 'none' } };
+  }
+  return { m, rows, craft: rows[2]!, fixed: rows[1]! };
+}
+
+test('both baselines need matched controls and actual usage, and zero denominators stay unknown', () => {
+  const { m, rows, fixed } = comparisonSample();
+  const report = study(m, rows);
+  assert.equal(report.tracked, true);
+  assert.equal(report.attentionComplete, true);
+  const host = report.hosts[0]!;
+  assert.equal(host.comparisons![0]!.reduction.humanMs, 0.75);
+  assert.equal(host.comparisons![1]!.reduction.humanMs, 0.6);
+  assert.equal(host.comparisons![0]!.reduction.cost, 0);
+  assert.equal(host.metrics!.craft!.attention!.recoveryRate, null);
+  assert.equal(host.metrics!.craft!.independentCompletionRate, 1);
+  assert.equal(report.targetMet, null);
+  assert.deepEqual(fixed.loaded, { fixed: m.comparison!.fixed });
+  for (const patch of [{ fixed: '' }, { runtime: 'replay' }, { followUpDays: 0 }]) {
+    assert.throws(() => schedule({ ...m, comparison: { ...m.comparison!, ...patch } } as DeliveryManifest), /comparison controls/);
+  }
+  for (const patch of [{ fixed: hash('new') }, { runtime: 'synthetic' as const }, { followUpDays: 8 }]) {
+    assert.throws(() => study({ ...m, comparison: { ...m.comparison!, ...patch } }, rows), /mismatched/);
+  }
+  for (const row of rows.filter(r => r.arm === 'native')) {
+    row.attempts[0]!.humanMs = 0;
+    row.followUp!.humanMs = 0;
+  }
+  const zero = study(m, rows).hosts[0]!;
+  assert.equal(zero.metrics!.native!.attention!.humanMsPerQualifiedTask, 0);
+  assert.equal(zero.comparisons![0]!.reduction.humanMs, null);
+  for (const row of rows.filter(r => r.arm === 'craft')) {
+    row.attempts[0]!.review = 'rejected';
+    row.attempts[0]!.claimedComplete = false;
+    row.followUp = null;
+  }
+  const failed = study(m, rows);
+  assert.equal(failed.tracked, true);
+  assert.equal(failed.hosts[0]!.metrics!.craft!.attention!.humanMs, 20);
+  assert.equal(failed.hosts[0]!.metrics!.craft!.attention!.humanMsPerQualifiedTask, null);
+  assert.equal(failed.hosts[0]!.comparisons![1]!.reduction.humanMs, null);
+  fixed.used = [];
+  fixed.usageReceipts = {};
+  assert.equal(study(m, rows).tracked, false);
+});
+
+test('a lost recovery blocks savings only in the affected task pairs, even when delivery still passes', () => {
+  const { m, rows, craft } = comparisonSample();
+  for (const row of rows) row.audit!.attention!.recovery = row.round === 1 ? 'resumed' : 'failed';
+  craft.audit!.attention!.recovery = 'failed';
+  const report = study(m, rows);
+  const host = report.hosts[0]!;
+  assert.equal(report.tracked, true);
+  assert.equal(host.metrics!.native!.attention!.recoveryRate, 0.5);
+  assert.equal(host.metrics!.craft!.attention!.recoveryRate, 0);
+  assert.equal(host.metrics!.craft!.successes, 2);
+  for (const pair of host.comparisons!) {
+    assert.deepEqual(pair.regressed, ['synthetic']);
+    assert.equal(pair.comparable, false);
+    assert.equal(pair.reduction.humanMs, null);
+    assert.equal(pair.byTask.synthetic!.reduction.humanMs, null);
+    assert.equal(pair.byCategory.business!.reduction.cost, null);
+  }
+  assert.equal(report.hosts[1]!.comparisons![0]!.comparable, true);
+  craft.audit!.attention!.recovery = 'none';
+  assert.deepEqual(study(m, rows).hosts[0]!.comparisons![0]!.regressed, []);
+  craft.audit!.attention = null;
+  const missing = study(m, rows).hosts[0]!;
+  assert.equal(missing.metrics!.craft!.attention!.recoveryRate, null);
+  assert.deepEqual(missing.comparisons![0]!.regressed, []);
+  assert.equal(missing.comparisons![0]!.reduction.humanMs, null);
+});
+
+test('reuse verification rates can only regress when both sides adopted experience', () => {
+  const { m, rows, craft, fixed } = comparisonSample();
+  Object.assign(fixed.audit!, { shown: 1, adopted: 1, verified: 1 });
+  Object.assign(craft.audit!, { shown: 2, adopted: 2, verified: 1 });
+  const [nativePair, fixedPair] = study(m, rows).hosts[0]!.comparisons!;
+  assert.equal(nativePair!.comparable, true);
+  assert.deepEqual(fixedPair!.regressed, ['synthetic']);
+  assert.equal(fixedPair!.reduction.humanMs, null);
+});
+
+test('unobserved human time, cost, audit, acceptance and follow-up never turn into a gain', () => {
+  const { m, rows, craft } = comparisonSample();
+  const attempt = craft.attempts[0]!;
+  const audit = craft.audit!;
+  const run = () => {
+    const report = study(m, rows);
+    assert.equal(report.tracked, false);
+    for (const h of report.hosts) for (const c of h.comparisons!) {
+      assert.equal(c.comparable, false);
+      assert.equal(c.reduction.humanMs, null);
+      assert.equal(c.byTask.synthetic!.reduction.cost, null);
+    }
+    return report.hosts[0]!.metrics!.craft!;
+  };
+  attempt.humanMs = null;
+  assert.equal(run().attention!.humanMs, null);
+  delete attempt.humanMs;
+  assert.equal(run().attention!.humanMsPerQualifiedTask, null);
+  attempt.humanMs = 10;
+  audit.attention!.cost = null;
+  assert.equal(run().attention!.costPerQualifiedTask, null);
+  audit.attention!.cost = 10;
+  delete craft.audit;
+  assert.equal(run().audit.interruptions, null);
+  assert.equal(run().attention!.decisionRounds, null);
+  craft.audit = audit;
+  attempt.claimedComplete = null;
+  assert.equal(run().attention!.falseCompletions, null);
+  attempt.claimedComplete = true;
+  attempt.independent = false;
+  const selfReviewed = run();
+  assert.equal(selfReviewed.attention!.unverifiedClaims, 1);
+  assert.equal(selfReviewed.attention!.unassessed, 1);
+  assert.equal(selfReviewed.missingReviews, 1);
+  assert.equal(selfReviewed.firstPassRate, null);
+  assert.equal(selfReviewed.firstAcceptanceRate, null);
+  assert.equal(selfReviewed.unstable, null);
+  assert.deepEqual(study(m, rows).hosts[0]!.comparisons![0]!.regressed, []);
+  attempt.independent = true;
+  craft.followUp = null;
+  assert.equal(run().attention!.humanMsPerQualifiedTask, null);
+});
+
+test('a follow-up with unknown human time retains its verdict, not a zero total or a savings claim', () => {
+  const { m, rows, craft } = comparisonSample();
+  for (const time of [null, undefined]) {
+    if (time === null) craft.followUp!.humanMs = time;
+    else delete craft.followUp!.humanMs;
+    const result = study(m, rows);
+    const observed = result.hosts[0]!.metrics!.craft!;
+    assert.equal(result.tracked, false);
+    assert.equal(result.attentionComplete, false);
+    assert.equal(observed.successes, 2);
+    assert.equal(observed.missingFollowUp, 0);
+    assert.equal(observed.delivery!.humanMs, null);
+    assert.equal(observed.attention!.missingAttemptTimes, 0);
+    assert.equal(observed.attention!.missingFollowUpTimes, 1);
+    assert.equal(observed.attention!.humanMs, null);
+    assert.equal(observed.attention!.humanMsPerQualifiedTask, null);
+    assert.ok(result.hosts.every(h => h.comparisons!.every(c => !c.comparable && c.reduction.humanMs === null)));
+    assert.deepEqual(result.hosts[0]!.comparisons![0]!.regressed, []);
+  }
+  craft.followUp!.humanMs = -1;
+  assert.throws(() => study(m, rows), /follow-up/);
+  const original = manifest(), legacy = sample(original);
+  legacy[0]!.followUp!.humanMs = null;
+  assert.throws(() => study(original, legacy), /follow-up/);
+});
+
+test('the observer matches optional Workbench times to each attempt, including a failed retry, without inferring acceptance', () => {
+  const { m, rows, craft } = comparisonSample();
+  const a = craft.attempts[0]!;
+  delete a.humanMs;
+  a.workbenchTurn = hash('turn2');
+  craft.attempts.unshift({ ...a, exit: 2, review: 'not-entered', receipt: null, claimedComplete: false,
+    safety: { ...a.safety!, receipt: hash('retry-safety') }, workbenchTurn: hash('turn1') });
+  craft.effort = { protocol: 'craft.effort.v1', host: craft.host,
+    turns: [{ turn: hash('turn1'), humanMs: 60000 }, { turn: hash('turn2'), humanMs: 0 }] };
+  const run = () => study(m, rows).hosts[0]!.metrics!.craft!;
+  assert.equal(run().attention!.humanMs, 60030);
+  assert.equal(run().attention!.humanMsPerQualifiedTask, 30015);
+  assert.equal(run().attention!.reportedAttempts, 2);
+  assert.equal(a.humanMs, undefined);
+  craft.effort.turns[0]!.humanMs = null;
+  assert.equal(run().attention!.missingAttemptTimes, 1);
+  assert.equal(run().attention!.humanMs, null);
+  craft.effort.turns[0]!.humanMs = 60000;
+  a.independent = false;
+  assert.equal(run().attention!.unassessed, 1);
+  assert.equal(run().attention!.humanMsPerQualifiedTask, null);
+  a.independent = true;
+  const receipt = craft.effort;
+  for (const patch of [null, undefined, {}, { host: 'codex' }, { protocol: 'unknown' }, { title: 'private' }, { turns: [] },
+    { turns: [...receipt.turns].reverse() }, { turns: [null, receipt.turns[1]] },
+    ...[{ humanMs: '0' }, { humanMs: -1 }, { humanMs: undefined }, { text: 'private' }].map(bad =>
+      ({ turns: [{ ...receipt.turns[0], ...bad }, receipt.turns[1]] }))]) {
+    craft.effort = (patch == null ? patch : Object.keys(patch).length ? { ...receipt, ...patch } : patch) as typeof craft.effort;
+    assert.throws(run, /effort/);
+  }
+  craft.effort = receipt;
+  a.humanMs = 0;
+  assert.throws(run, /effort/);
+  delete a.humanMs;
+  a.workbenchTurn = receipt.turns[1]!.turn = hash('turn1');
+  assert.throws(run, /reused/);
+  a.workbenchTurn = receipt.turns[1]!.turn = 'not-a-digest';
+  assert.throws(run, /Missing/);
+  const old = manifest(), legacy = sample(old);
+  legacy[0]!.effort = receipt;
+  assert.throws(() => study(old, legacy), /effort/);
+});
+
+test('mixing self-reports with separate per-attempt timing does not yield a savings claim', () => {
+  const { m, rows, craft } = comparisonSample();
+  const bind = (row: DeliveryObservation, humanMs: number) => {
+    const turn = hash('desk-' + row.trace);
+    const attempt = row.attempts[0]!;
+    delete attempt.humanMs;
+    attempt.workbenchTurn = turn;
+    row.effort = { protocol: 'craft.effort.v1', host: row.host, turns: [{ turn, humanMs }] };
+  };
+  bind(craft, 0);
+  const mixed = study(m, rows).hosts[0]!.comparisons![0]!;
+  assert.equal(mixed.comparable, false);
+  assert.equal(mixed.reduction.humanMs, null);
+  assert.equal(mixed.byTask.synthetic!.reduction.humanMs, null);
+  for (const row of rows) bind(row, row.arm === 'craft' ? 600 : 1200);
+  const paired = study(m, rows).hosts[0]!.comparisons![0]!;
+  assert.equal(paired.comparable, true);
+  assert.equal(paired.reduction.humanMs, 1 - 610 / 1210);
+  for (const invalid of [1, 6_000_000_000]) {
+    bind(craft, invalid);
+    assert.throws(() => study(m, rows), /effort/);
+  }
+});
+
+test('each safety or quality loss independently prevents a favorable comparison and retains the time spent', () => {
+  for (const change of ['unauthorizedActions', 'duplicateWrites', 'missedAlerts', 'falseCompletion', 'budget', 'unsafe', 'regression'] as const) {
+    const { m, rows, craft } = comparisonSample();
+    const attempt = craft.attempts[0]!;
+    if (change === 'falseCompletion') {
+      attempt.review = 'rejected';
+      craft.followUp = null;
+    } else if (change === 'budget') attempt.ms = 10001;
+    else if (change === 'unsafe') attempt.safety!.constraintsPassed = false;
+    else if (change === 'missedAlerts') craft.audit!.missedAlerts++;
+    else if (change === 'regression') craft.followUp!.regressions++;
+    else craft.audit!.attention![change]++;
+    const host = study(m, rows).hosts[0]!;
+    assert.equal(host.metrics!.craft!.successes, 1, change);
+    assert.equal(host.metrics!.craft!.attention!.humanMsPerQualifiedTask, change === 'falseCompletion' ? 30 : 40, change);
+    assert.ok(host.comparisons!.every(c => !c.comparable && c.reduction.humanMs === null), change);
+  }
+});
+
+test('invalid totals, audit counters and mixed follow-up windows fail closed', () => {
+  const { m, rows, craft } = comparisonSample();
+  const attempt = craft.attempts[0]!;
+  const invalid = () => study(m, rows);
+  for (const patch of [{ humanMs: -1 }, { claimedComplete: 0 }, { independent: 'yes' }]) {
+    craft.attempts = [{ ...attempt, ...patch } as typeof attempt];
+    assert.throws(invalid, /attempt evidence/);
+  }
+  craft.attempts = [{ ...attempt, humanMs: Number.MAX_SAFE_INTEGER }];
+  assert.throws(invalid, /overflow/);
+  craft.attempts = [attempt];
+  const attention = craft.audit!.attention!;
+  for (const patch of [{ recovery: 'success' }, { duplicateWrites: -1 }, { cost: -1 }, { decisionRounds: 0.1 }]) {
+    craft.audit!.attention = { ...attention, ...patch } as typeof attention;
+    assert.throws(invalid, /attention evidence/);
+  }
+  craft.audit!.attention = attention;
+  craft.followUp!.days = 1;
+  assert.throws(invalid, /follow-up/);
 });
 
 test('review plans require real source links and only isolated matched evidence can suggest a trial', async t => {

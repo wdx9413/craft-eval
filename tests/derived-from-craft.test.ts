@@ -1,45 +1,38 @@
-import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import test from "node:test";
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
-/**
- * craft-eval 的若干模块是 craft 内核同名模块的派生副本（只允许 import 路径不同）。
- * 这个测试防止两边逻辑漂移：差异行数一旦超出「import 适配」的预算就失败，
- * 提醒同步或改为从 craft-common 复用。
- */
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const CRAFT_CORE = join(ROOT, "craft", "core");
-const EVAL_SRC = join(ROOT, "craft-eval", "src");
-
-// model-gateway and model-egress-security are no longer copies: both repos are
-// thin wrappers over craft-common-base/model-compat, so there is nothing to
-// keep in sync line by line.
-const DERIVED = [
-  { name: "eval-cases", budget: 2 },
-  { name: "eval-suite", budget: 2 },
-  { name: "verification-sensor", budget: 2 },
-  { name: "compaction", budget: 1 },
-  { name: "token-budget", budget: 1 },
-  { name: "governance-pinning", budget: 2 },
-  { name: "context-retrieval-capture", budget: 3 },
-  { name: "trajectory-abstraction", budget: 2 },
-  { name: "failure-attribution", budget: 2 },
+// Source, dist/tests and temporary coverage builds must compare the same two source trees.
+const root = dirname(fileURLToPath(import.meta.resolve('craft-eval/package.json')));
+const craft = join(root, '..', 'craft');
+const derived = [
+  'src/eval-suite.ts', 'src/verification-sensor.ts', 'src/compaction.ts', 'src/token-budget.ts',
+  'src/governance-pinning.ts', 'src/context-retrieval-capture.ts', 'src/trajectory-abstraction.ts',
+  'src/failure-attribution.ts',
 ];
 
-test("craft-eval 派生模块与 craft 内核的差异不超过 import 适配预算", () => {
-  for (const { name, budget } of DERIVED) {
-    const upstream = join(CRAFT_CORE, `${name}.ts`);
-    const derived = join(EVAL_SRC, `${name}.ts`);
-    if (!existsSync(upstream) || !existsSync(derived)) continue;
-    const left = readFileSync(upstream, "utf8").split(/\r?\n/u);
-    const right = readFileSync(derived, "utf8").split(/\r?\n/u);
-    let differing = 0;
-    for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
-      if (left[index] !== right[index]) differing += 1;
+function source(file: string) {
+  return readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
+}
+
+test('Craft 专属用例留在被评测仓，Eval 只提供通用引擎', () => {
+  assert.equal(existsSync(join(root, 'src/eval-cases.ts')), false);
+  for (const file of derived) assert.ok(source(join(root, file)).trim(), `Missing implementation: ${file}`);
+});
+
+test('派生模块与 Craft 的判定逻辑逐行一致', { skip: !existsSync(craft) && '未检出相邻的 Craft 仓，无法核对两仓源码' }, () => {
+  for (const file of derived) {
+    const upstream = source(join(craft, 'core', basename(file)))
+      .replace('import type { JsonObject } from "./infrastructure/store.ts";', "import type { JsonObject } from 'craft-common-store-local';");
+    const local = source(join(root, file));
+    // Only Eval enables noUncheckedIndexedAccess; this index is bounded by the loop.
+    const actual = file === 'src/token-budget.ts' ? local.replace('const tier = TIER_ORDER[index]!;', 'const tier = TIER_ORDER[index];') : local;
+    const lines = upstream.split('\n');
+    const copy = actual.split('\n');
+    for (let i = 0; i < Math.max(lines.length, copy.length); i++) {
+      assert.equal(copy[i], lines[i], `${file}:${i + 1} differs from craft/core`);
     }
-    assert.ok(differing <= budget,
-      `${name}.ts drifted: ${differing} differing lines (budget ${budget}); sync from craft/core or reuse craft-common`);
   }
 });

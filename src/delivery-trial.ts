@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { lstat, open } from 'node:fs/promises';
 import type { EvalTrial } from './model.ts';
@@ -15,6 +16,24 @@ function fields(value: unknown, keys: string[]): asserts value is Record<string,
 function text(value: unknown) {
   if (typeof value !== 'string' || !value.trim() || value.length > 2048) throw Error('Invalid trial text');
   return value.trim();
+}
+
+// Node's mode bits do not restrict a Windows file. Protect the new empty file before any model call.
+function privateWindowsFile(output: string) {
+  const system = process.env.SystemRoot;
+  if (!system) throw Error('Windows system directory unavailable');
+  execFileSync(join(system,'System32','WindowsPowerShell','v1.0','powershell.exe'), ['-NoProfile','-NonInteractive','-Command', `
+    $ErrorActionPreference = 'Stop'
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl = [Security.AccessControl.FileSecurity]::new()
+    $acl.SetAccessRuleProtection($true,$false)
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','Allow'))
+    [IO.File]::SetAccessControl($env:TRIAL_OUTPUT,$acl)
+    $saved = [IO.File]::GetAccessControl($env:TRIAL_OUTPUT)
+    $rules = $saved.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
+    if (!$saved.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityReference -ne $sid -or
+        $rules[0].AccessControlType -ne 'Allow' -or $rules[0].FileSystemRights -ne 'FullControl') { exit 1 }
+  `], { env:{SystemRoot:system,TRIAL_OUTPUT:join(process.cwd(),output)}, windowsHide:true, timeout:10000, stdio:'ignore' });
 }
 
 export async function trial(input: unknown, sources: string[], scenarios: string[], output?: string) {
@@ -57,6 +76,11 @@ export async function trial(input: unknown, sources: string[], scenarios: string
   };
   const file = await open(output,'wx',0o600);
   try {
+    if (process.platform === 'win32') {
+      privateWindowsFile(output);
+      const created = await file.stat({bigint:true}), checked = await lstat(output,{bigint:true});
+      if (!checked.isFile() || checked.nlink !== 1n || checked.dev !== created.dev || checked.ino !== created.ino) throw Error('Output changed');
+    }
     const generated = await ask({
       instruction:'Return only JSON with three distinct replacement rules as strings. reuse: use existing capabilities. simplify: remove steps. guard: add a check.',
       goal, current,

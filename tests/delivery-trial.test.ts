@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,7 +14,9 @@ test('explicit model trials isolate the oracle and never grant review', async t 
   t.after(()=>{ process.chdir(cwd); process.env=env; rmSync(dir,{recursive:true,force:true}); });
   process.chdir(dir);
   const model = 'local-example', endpoint = 'http://127.0.0.1:8000/v1';
-  process.env = {CRAFT_EVAL_MODEL:model, CRAFT_EVAL_BASE_URL:endpoint, CRAFT_EVAL_API_KEY_ENV:'TEST_KEY'};
+  // Node needs the coverage directory while it loads source maps for the dynamically imported model.
+  process.env = {SystemRoot:env.SystemRoot,NODE_V8_COVERAGE:env.NODE_V8_COVERAGE,
+    CRAFT_EVAL_MODEL:model, CRAFT_EVAL_BASE_URL:endpoint, CRAFT_EVAL_API_KEY_ENV:'TEST_KEY'};
   const source = 'a'.repeat(64);
   const plan = {events:{truncatedLog:false}, cases:[{source,kind:'regression'}]};
   const examples = {negative:{input:'excluded',expected:'NO'},positive:{input:'normal',expected:'YES'},
@@ -49,12 +54,36 @@ test('explicit model trials isolate the oracle and never grant review', async t 
   await assert.rejects(run(),/outside Git/);
   rmSync('.git',{recursive:true});
   assert.equal(prompts.length,0);
+  if (process.platform === 'win32') {
+    delete process.env.SystemRoot;
+    try { await assert.rejects(run('no-windows.jsonl'), /Trial failed/); }
+    finally { process.env.SystemRoot=env.SystemRoot; }
+    // Simulate another file appearing at the checked path before any prompt may go out.
+    const original=fs.lstat;
+    const changed=t.mock.method(fs,'lstat',async (path: string, options: {bigint:true})=>{
+      const stat=await original(path,options);
+      return path==='swapped.jsonl' ? {...stat,isFile:()=>true,ino:stat.ino+1n} : stat;
+    });
+    syncBuiltinESMExports();
+    try { await assert.rejects(run('swapped.jsonl'), /Trial failed/); }
+    finally { changed.mock.restore();syncBuiltinESMExports(); }
+    assert.equal(statSync('swapped.jsonl').size,0);
+    assert.equal(prompts.length,0);
+  }
   const summary = await run();
   assert.equal(prompts.length,16);
   assert.doesNotMatch(prompts[0]!,/secret-case|normal|excluded/);
   assert.ok(prompts.every(p=>!p.includes('oracle')));
   assert.doesNotMatch(JSON.stringify(summary),/existing|YES/);
-  assert.equal(statSync('observations.jsonl').mode & 0o777,0o600);
+  if (process.platform === 'win32') {
+    const check = execFileSync(join(env.SystemRoot!,'System32','WindowsPowerShell','v1.0','powershell.exe'),['-NoProfile','-NonInteractive','-Command', `
+      $acl=Get-Acl -LiteralPath .\\observations.jsonl
+      $rules=@($acl.Access)
+      $me=[Security.Principal.WindowsIdentity]::GetCurrent().Name
+      $acl.AreAccessRulesProtected -and $rules.Count -eq 1 -and $rules[0].IdentityReference.Value -eq $me -and $rules[0].AccessControlType -eq 'Allow' -and $rules[0].FileSystemRights -eq 'FullControl'
+    `],{encoding:'utf8',windowsHide:true,env:{SystemRoot:env.SystemRoot}});
+    assert.equal(check.trim(),'True');
+  } else assert.equal(statSync('observations.jsonl').mode & 0o777,0o600);
   const rows = readFileSync('observations.jsonl','utf8').trim().split('\n').map(line=>JSON.parse(line));
   assert.equal(rows.length,15);
   assert.equal(rows.filter(row=>row.passed).length,5);

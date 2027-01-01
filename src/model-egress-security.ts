@@ -1,5 +1,5 @@
 import { sanitizeModelEgressRequest as sanitizeShared, type EgressProviderBinding, type EgressRequestBinding } from 'craft-common-base/model-compat';
-import { redactionPort } from './redaction-port.js';
+import { redactionPort } from './redaction-port.ts';
 
 export type { EgressProviderBinding, EgressRequestBinding };
 

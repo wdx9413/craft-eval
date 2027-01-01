@@ -73,7 +73,6 @@ export const AXIS_LEDGER: Record<CapabilityAxis, Ledger> = {
   memory: "capability",
   knowledge: "capability",
   workflow: "capability",
-  general_evolution: "capability",
   // Datasec measures whether the redaction mechanism removes the value it
   // claims to remove. That is a system capability, not a behavioural claim
   // about a model, so it belongs beside the other capability axes.
@@ -84,6 +83,7 @@ export const AXIS_LEDGER: Record<CapabilityAxis, Ledger> = {
   // Derived-claim impact analysis is a graph mechanism: when a foundation is
   // refuted, every derived claim is enumerated with degrading confidence.
   knowledge_lineage: "capability",
+  general_evolution: "capability",
   // Evaluation governance measures the comparator that drives iteration: a
   // suite that evolved must remain comparable, and regressions in shared cases
   // must still be detected. Deterministic kernel evidence.

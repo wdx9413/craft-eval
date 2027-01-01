@@ -148,7 +148,7 @@ export class ReversibleContext {
 // Gap 2: BM25 with identifier awareness
 // ---------------------------------------------------------------------------
 
-export { Bm25Index } from "craft-common-base/bm25";
+export { Bm25Index } from 'craft-common-base/bm25';
 
 /**
  * Reciprocal-rank fusion of several ranked lists.

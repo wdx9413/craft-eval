@@ -307,6 +307,10 @@ test('verification checks distinguish blocked, failed and passed from observed b
   assert.throws(() => evaluateVerificationCheck({ kind: 'exit_code', name: 'e', expected_exit_code: 1.5 }), /integer/);
   assert.throws(() => evaluateVerificationCheck({ kind: 'exit_code', name: 'e', observed_exit_code: 1.5 }), /integer/);
   assert.equal(evaluateVerificationCheck({ kind: 'output_contains', name: 'o', expected_substring: 'a', observed_output: 'abc' }).verdict, 'passed');
+  const indent = { kind: 'output_contains', name: 'indent', expected_substring: '    return 1;\n' };
+  assert.equal(evaluateVerificationCheck({ ...indent, observed_output: 'return 1;\n' }).verdict, 'failed');
+  assert.equal(evaluateVerificationCheck({ ...indent, observed_output: '    return 1;\n' }).verdict, 'passed');
+  for (const expected_substring of ['    ', null]) assert.throws(() => evaluateVerificationCheck({ ...indent, expected_substring }), /must not be empty/u);
   assert.equal(evaluateVerificationCheck({ kind: 'output_contains', name: 'o', expected_substring: 'z', observed_output: '' }).verdict, 'failed');
   assert.equal(evaluateVerificationCheck({ kind: 'output_contains', name: 'o', expected_substring: 'a' }).verdict, 'blocked');
   assert.equal(evaluateVerificationCheck({ kind: 'output_matches', name: 'o', expected_pattern: '^a', observed_output: 'abc' }).verdict, 'passed');

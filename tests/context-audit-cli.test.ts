@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 test('context-audit CLI returns a machine-readable pass or failure and rejects malformed invocation', async () => {
   const root = await mkdtemp(join(tmpdir(), 'craft-eval-context-audit-'));
   const packPath = join(root, 'pack.json'), manifestPath = join(root, 'expectations.json');
-  const cli = resolve('dist/src/cli.js');
+  const cli = resolve(import.meta.dirname, '../src/cli.js');
   try {
     await writeFile(packPath, JSON.stringify({ asset_refs: [{ member: 'knowledge', id: 'claim-a' }], pack_receipt: { max_items: 2, max_chars: 40, total_items: 1, total_used_chars: 20, partial: false } }));
     await writeFile(manifestPath, JSON.stringify({ schema: 'craft-eval.context-audit.v1', case_id: 'one', required_refs: [{ member: 'knowledge', id: 'claim-a' }] }));

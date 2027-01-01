@@ -46,12 +46,13 @@ node dist/src/cli.js context-audit examples/context-audit/pack.json examples/con
 
 ## 安装与运行
 
-需要 Node.js 24+。运行时零第三方依赖，仅用 devDependencies 里的 `typescript` 与 `@types/node` 做构建：
+需要 Node.js 24+。运行时使用 Craft 的公共包，构建使用 `typescript` 和 `@types/node`。
 
 ```bash
-npm install          # 仅装构建期依赖
+npm install          # 安装依赖
 npm run build        # 产出 dist/src/
-npm test             # 先构建，再跑 node:test
+npm test -- --list   # 查看工作区相对 HEAD 的关联测试
+npm test             # 隔离编译，只跑关联测试
 ```
 
 ```bash
@@ -124,7 +125,7 @@ Suite 可声明 `"version": "1.1.0"` 与 `"parent_digest": "<上一版 digest>"`
 - 诚实边界：mutation_score=1 只说明"声明的缺陷都被抓到"，不证明评测完美；不变量枚举不全时覆盖再高也只是"测了你知道的"。
 ```
 
-安装为依赖后也可直接用 `craft-eval <command>`（对应 `package.json` 的 `bin`）。`npm test` 先构建再运行测试（`node:test`）。`run` 打印 Run 目录和报告；配置或执行错误返回退出码 2。`--fail-on-failed` 在出现 failed/inconclusive/invalid/missing 时返回 1，`compare --require-gain` 在增益未获支持时返回 1，`audit` 在出现 error 级质量问题时返回 1；三者仍先输出完整 JSON。`--parallelism` 接受 1..8，独立 case/trial 可并发，含 `in_place` 的 Run 自动串行。软件示例只验证基础执行链，Agent/Skill 的完整正反例和配对运行见 `tests/evaluation.test.ts`，新增合同、审计、统计、归因、实验和 Scenario 的测试见 `tests/extensions.test.ts`。
+安装为依赖后也可直接用 `craft-eval <command>`（对应 `package.json` 的 `bin`）。`npm test` 在隔离目录里编译需要运行的 TypeScript 测试，不清理本机 `dist/`。`run` 打印 Run 目录和报告；配置或执行错误返回退出码 2。`--fail-on-failed` 在出现 failed/inconclusive/invalid/missing 时返回 1，`compare --require-gain` 在增益未获支持时返回 1，`audit` 在出现 error 级质量问题时返回 1；三者仍先输出完整 JSON。`--parallelism` 接受 1..8，独立 case/trial 可并发，含 `in_place` 的 Run 自动串行。软件示例只验证基础执行链，Agent/Skill 的完整正反例和配对运行见 `tests/evaluation.test.ts`，新增合同、审计、统计、归因、实验和 Scenario 的测试见 `tests/extensions.test.ts`。
 
 ## 本地隔离仓库配对
 
@@ -440,7 +441,9 @@ Scenario 的每一步复用普通 Case 执行器，按 `steps` 顺序在同一**
 
 ## 类型与模块
 
-源码在 `src/`（`evaluation.ts` 为核心，`cli.ts` 为命令行，`index.ts` 为导出入口），编译产物在 `dist/`。`npm test` 先编译再运行 `dist/tests/*.test.ts` 对应的测试。
+源码在 `src/`（`evaluation.ts` 为核心，`cli.ts` 为命令行，`index.ts` 为导出入口），发布产物在 `dist/`。`npm test` 默认比较工作区和 `HEAD`，包括未跟踪的文件。用 `npm test -- --base main` 包含分支提交。找不到相关测试时先补关联，不会自动跑全套。
+
+日常测试输出 LCOV。交付时用 Super Code 按相同基线检查 Git 增量，低风险、常规、高风险、关键风险对应的行/分支下限分别为 85%/75%、90%/85%、95%/90%、100%/100%。缺少源文件映射或分支证据不能算通过。
 
 ## 领域 held-out 与 CI
 
@@ -453,10 +456,7 @@ suite：每套 `runner.mjs` 从冻结输入面板**计算**领域指标，`grade
 [README](examples/domain-heldout/README.md)。这验证的是**领域门禁机制**，
 不是模型在三个领域的业务效果。
 
-`.github/workflows/test.yml` 在 Node 24 上跑 `npm ci`、`npm test`（含两项
-100% 行/函数/分支覆盖率门禁）、procedure suite 与三套领域 suite 的
-`validate`/`audit`/`run`，以及 `run-all.mjs`。这是独立仓库，主 `craft` 仓库的
-CI 不覆盖它，因此这些验证在此仓库内自动化守护。
+`npm run test:full` 保留完整构建、回归和专项覆盖检查，`prepublishOnly` 仍调用它。主 `craft` 仓库的 CI 不覆盖这里。当前仓库没有检入自动执行这些命令的 GitHub Actions 工作流。
 
 ## 同任务宿主对照
 
@@ -500,6 +500,41 @@ allTotals 统计全部配对的输入、缓存、输出、耗时和人工介入�
 
 参见[隔离宿主配对实测和复算命令](docs/paired-observations/README.md)。
 
+### 同一宿主下比较每个合格任务的人工时间
+
+在 Claude、Codex、Antigravity 各自内部配对原生 `native`、冻结的固定流程 `fixed` 和 `craft`。主指标 `metrics.<组>.attention.humanMsPerQualifiedTask` 等于所有尝试的实际人工毫秒数加交付后人工毫秒数，再除以合格交付次数 `successes`。失败、重试和返工都计入分子。每个任务每轮最多合格一次，重复轮次不增加独立任务数。
+
+在仓库根目录用 PowerShell 离线复算。示例只在新的临时目录写入两份合成输入，不调用宿主或模型。已构建的入口为 `node dist/src/cli.js delivery-study` 或 `craft-eval delivery-study`，可替换下面的 `node src/delivery-study.ts`。
+
+```powershell
+$d = node examples/delivery-study.ts
+node src/delivery-study.ts plan
+node src/delivery-study.ts schedule "$d/manifest.json"
+node src/delivery-study.ts observe "$d/manifest.json" "$d/runs.jsonl"
+```
+
+合成 Codex 样本中，Craft 五次尝试各 12 秒，三次跟踪各 10 秒，四次运行中三次合格，得到 `(5 × 12 + 3 × 10) / 3 = 30` 秒。合成 Claude 样本含未评、误报完成、越权和重复写，合格次数为零，均值为 `null`。这些数字仅用于核算。`synthetic` 不输出节省比例。
+
+1. 在清单加入 `comparison`，填 `runtime`（合成为 `synthetic`，实际观测为 `native`）、固定流程摘要 `fixed` 和统一跟踪天数 `followUpDays`。先冻结任务、代码基线、独立验收和反例、宿主版本、模型、环境、权限、时间和 Token 预算。按 `schedule` 顺序在隔离环境运行，按实测条件重算 `controls`。固定流程和实际使用的 Craft 插件分别在 `used`、`usageReceipts` 提供执行证据。只交计数、标签和 SHA-256 摘要。
+2. 每次尝试记录 `humanMs`（实际参与时间，含核对，不含等待）、`interventions`、`claimedComplete` 和验收结果 `review`。独立验收须有唯一 `receipt` 和 `independent=true`。自报完成被拒记 `falseCompletions`，未独立核实记 `unverifiedClaims`。功能通过后记录 `followUp.days` 和含人工返工的 `followUp.humanMs`，不再加经过时长 `reworkMs`。合格须独立通过、历次安全检查通过、预算内、无回归、误报、漏报、越权或重复写。
+3. `audit.attention` 分别记实际有决定的轮次 `decisionRounds`、越权动作 `unauthorizedActions`、重复写 `duplicateWrites`、新增案例 `newCases` 和全程同币种微单位费用 `cost`。`recovery` 取无需恢复 `none`、已接续 `resumed` 或恢复失败 `failed`。恢复率为接续且合格次数除以需要恢复的次数。经验复用验证率为 `verified / adopted`。首次尝试通过率 `firstPassRate` 和全程无介入、无决定且通过的 `independentCompletionRate` 都以全部运行为分母。
+
+缺测用 `null`（如 `humanMs`、`cost`、整份 `audit.attention`、`safety` 或 `followUp`），未进入验收用 `not-entered` 且凭据为空。缺行或条件漂移拒绝输入。同一任务同一轮，双方均需恢复时从接续合格变为恢复失败，或双方均有采用时复用验证率下降，都记为质量退步。无需恢复、未采用时跳过对应指标。缺证据、无合格分母或质量退步时不报告相应节省。`comparisons` 分别对两组基线计算 `reduction.humanMs`，原始记录及验收独立性仍需外部核实，不能据此认定因果收益。
+
+#### 使用工作台自报的人工用时
+
+只有控制条件相同、一次尝试对应工作台一轮的实验适用。同一宿主的三组事先约定同一种计时方法。混用工作台自报与单独计时时，该宿主标记 `mixedTiming: true`，各组保留原始统计，但不报告节省比例。不能把日常工作历史直接当成隔离实验，也不能把工作台直连的 Craft CLI 当成某个原生宿主。
+
+1. 观察程序在派发时独立记录任务编号和每轮编号，按顺序计算 `attempts[i].workbenchTurn`：`createHash('sha256').update(JSON.stringify(['craft.effort.v1', taskId, turnId])).digest('hex')`。用工作台任务编号，不用实验题名。原编号不交给 Eval。
+2. 最后一轮结束后，通过工作台已认证的本机接口请求 `{action:"effortReceipt",id:最后一轮编号}`，把返回对象作为本次运行的 `effort`，不要再填 `attempts[i].humanMs`。它只提供 `protocol`、`host` 和有序的 `turns:[{turn,humanMs}]`。核对宿主、轮数、顺序、摘要和单一来源；不要从回执反填预期摘要。若一轮对应多次尝试，改用独立计时，不拆分或重复分摊同一数字。
+3. 照常运行 `delivery-study observe`。`attention.reportedAttempts` 是有自报数值的尝试数，`missingAttemptTimes` 和 `missingFollowUpTimes` 分别指未计时的尝试和需要跟踪但缺人工时间的交付。跟踪天数和验收资料完整、只有 `followUp.humanMs` 缺失时，保留合格次数，不算人工总量、均值和节省比例。跟踪本身缺失则不能判合格。
+
+轮次摘要用于核对配对和重复使用，不证明时间准确。每次观察仍要有独立的功能和安全验收、插件实际使用证据，以及交付后的跟踪。Eval 不主动读取工作台台账。
+
+### 插件消融与注意力审计
+
+省略 `comparison` 保持原消融排程。旧记录可以没有 `independent` 字段；明确标了 `false` 或 `null` 的复核不算独立验收，后来的重试也不能补上这份证据。三臂对照要求独立复核明确标为 `true`。
+
 交付研究可为每次运行附带 `audit`。用 `node src/delivery-study.ts plan` 查字段。receipt 是独立核对记录的唯一摘要。interruptions 只统计系统主动要求人切换注意力的次数，repeatedQuestions 只统计同一决定的重复提问，missedAlerts 统计关键漏报。shown、adopted、verified 按同一批展示中实际采用及有专项证据的动作逐层计数。counterexamples 单列。只传计数和摘要，不带正文或路径。
 
 只要一条观测提供 audit，全部宿主和组都要完整提供。关键漏报或缺失会阻止效率建议。未提供时只保留原研究范围，observed 为零意味着没有观测。每组的 reviewed 与 firstAccepted 是有验收结果和首次通过且跟踪无返工、无回归的运行次数，重复轮次不增加独立任务数。
@@ -537,4 +572,4 @@ allTotals 统计全部配对的输入、缓存、输出、耗时和人工介入�
 
 仅在数据已脱敏且模型、费用和发送范围已获授权后，执行 `node "$EVAL_DIR/dist/src/delivery-study.js" trial pipeline.json cases.json --allow-model observations.jsonl`。EVAL_DIR 指向本机 Eval 仓库。生成时只发送目标和原规则。随后逐题发送目标、对应规则和单题输入，不发送预期答案。独立性需人工核实。每次最多 16 个请求，每个最多 1024 个输出 token。输入另计费。仅比较文本，模型无工具，也不执行生成的命令。
 
-文件名只接受当前目录内未使用的英文、数字、下划线或短横线加 .jsonl。文件权限 0600，包含生成规则和答复，按不可信的本地私有数据处理。失败时不要使用残留文件。生成开销单列。去掉答复首尾空白后按全文匹配，运行摘要不能替代独立验收。核对每条答复后在副本中补齐实际观测、reviewed 和独立验收 receipt，再用 improve 比较。缺测保留 null。各候选分别比较两组基线，等价候选、退化方案和缺少自身独立证据的方案不会获得试用建议。
+文件名只接受当前目录内未使用的英文、数字、下划线或短横线加 .jsonl。文件包含生成规则和答复，只能在个人私有目录中运行。POSIX 文件权限为 `0600`，Windows 用系统 PowerShell 设置并回读只允许当前用户的访问控制列表。权限设置失败时不请求模型。失败时不要使用残留文件。生成开销单列。去掉答复首尾空白后按全文匹配，运行摘要不能替代独立验收。核对每条答复后在副本中补齐实际观测、reviewed 和独立验收 receipt，再用 improve 比较。缺测保留 null。各候选分别比较两组基线，等价候选、退化方案和缺少自身独立证据的方案不会获得试用建议。

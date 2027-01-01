@@ -125,6 +125,7 @@ commands:
   report <run_dir>
   rescore <run_dir> --workspace <dir> --output <dir>
   engineering-probes <directory> <daily|reserved> [answers.json]
+  delivery-study plan | validate <manifest> | schedule <manifest> | observe <manifest> <runs.jsonl> | improve <pipeline> [observations.jsonl] | protocol <captures.jsonl>
   paired-host <observations.jsonl> [manifest.json]
   paired-rounds <manifest.json> <round.jsonl> <round.jsonl> <round.jsonl> ...
   compare <baseline> <candidate> [--output <file>] [--require-gain]
@@ -157,6 +158,10 @@ export async function main(argv: string[] = process.argv.slice(2), verification?
     } else if (command === 'engineering-probes') {
       requireArgs(positional, 2, USAGE);
       result = await engineeringProbes(positional[0]!, positional[1]!, positional[2]);
+    } else if (command === 'delivery-study') {
+      if (Object.keys(options).length) throw new Error('Unexpected delivery study option');
+      const { deliveryCli } = await import('./delivery-study.js');
+      result = await deliveryCli(positional);
     } else if (command === 'paired-rounds') {
       result = await readPairedRounds(positional[0]!, positional.slice(1));
     } else if (command === 'paired-host') {
@@ -334,7 +339,9 @@ export async function main(argv: string[] = process.argv.slice(2), verification?
     process.stdout.write(JSON.stringify(result) + '\n');
     return 0;
   } catch (error) {
-    process.stderr.write(JSON.stringify({ error: (error as Error).message }) + '\n');
+    const message = command === 'delivery-study' && error instanceof Error && 'code' in error
+      ? 'Cannot read study file' : (error as Error).message;
+    process.stderr.write(JSON.stringify({ error: message }) + '\n');
     return 2;
   }
 }

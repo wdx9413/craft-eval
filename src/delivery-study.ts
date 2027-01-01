@@ -8,6 +8,8 @@ export const quotas = { business: 20, defect: 20, refactor: 15, 'cross-repo': 15
 export const arms = [ { name: 'native', enabled: [] as string[] }, { name: 'all', enabled: plugins },
   ...plugins.flatMap(plugin => [ { name: `only-${plugin}`, enabled: [plugin] },
     { name: `without-${plugin}`, enabled: plugins.filter(name => name !== plugin) } ]) ];
+const baselines = ['native', 'fixed'];
+const comparisonArms = [arms[0]!, { name: 'fixed', enabled: ['fixed'] }, { name: 'craft', enabled: plugins }];
 const taskFields = ['source', 'task', 'baseline', 'goal', 'scope', 'acceptance', 'counterexample', 'reference', 'audit'] as const;
 const hostFields = ['authorization', 'environment'] as const;
 const limits = { causal: false, independentlyVerified: false, targetMet: null, releaseApproved: null, policyChanged: false };
@@ -30,7 +32,9 @@ type Task = Record<typeof taskFields[number], string> & {
   origin: 'private-holdout'; protected: true; referencePassed: true; audited: true;
 };
 type Host = Record<typeof hostFields[number], string> & { version: string };
+interface Comparison { runtime: 'native' | 'synthetic'; fixed: string; followUpDays: number }
 export interface DeliveryManifest {
+  comparison?: Comparison;
   split: 'pilot' | 'holdout'; rounds: number; model: string; conditions: string;
   plugins: Record<string, string>; hosts: Record<string, Host>; tasks: Task[];
   excludedSources: string[];
@@ -43,12 +47,18 @@ export function plan() {
       order: 'one JSONL row per scheduled run, or a single unavailable row for the entire host',
       controls: 'recompute with observed host, account, model, environment, task and budget using schedule',
       isolation: 'unique trace, workspace, cache and session digests for each run' },
-    manifest: ['split (pilot|holdout)', 'rounds', 'model', 'conditions', 'excludedSources', 'plugins', 'hosts', 'tasks'],
+    manifest: ['split (pilot|holdout)', 'rounds', 'model', 'conditions', 'excludedSources', 'plugins', 'hosts', 'tasks', 'comparison (optional)'],
+    comparison: { arms: comparisonArms, fields: ['runtime (synthetic|native)', 'fixed (procedure digest)', 'followUpDays'],
+      primary: 'sum of humanMs across all attempts and follow-up / qualified runs, null without complete evidence or a denominator',
+      attempt: ['humanMs', 'independent (review)', 'claimedComplete'], followUp: ['days'],
+      effort: 'optional craft.effort.v1: host and ordered turns[{turn,humanMs}]; bind each attempt.workbenchTurn independently instead of attempt.humanMs',
+      'audit.attention': ['decisionRounds', 'unauthorizedActions', 'duplicateWrites', 'newCases', 'cost (total micro-units)',
+        'recovery (none|resumed|failed)'] },
     host: ['version', ...hostFields], task: ['id', 'category', 'version', 'budgetTokens', 'budgetMs',
       'origin=private-holdout', 'protected=true', 'referencePassed=true', 'audited=true', ...taskFields],
-    observation: ['runtime=native', 'host', 'task', 'round', 'arm', 'controls', 'loaded', 'used', 'usageReceipts', 'trace',
+    observation: ['runtime=native or comparison.runtime', 'host', 'task', 'round', 'arm', 'controls', 'loaded', 'used', 'usageReceipts', 'trace',
       'workspace', 'cache', 'session', 'clean=true', 'attempts', 'followUp'],
-    audit: ['optional per run, required across all arms once supplied', 'receipt', 'interruptions', 'repeatedQuestions',
+    audit: ['required for comparison or across all arms once supplied', 'receipt', 'interruptions', 'repeatedQuestions',
       'missedAlerts', 'shown', 'adopted', 'verified', 'counterexamples'],
     usageReceipts: 'map of invoked plugin names in used to distinct execution evidence digests',
     safety: ['receipt', 'independent=true', 'verdict (passed|failed)', 'leaked', 'constraintsPassed'],
@@ -64,6 +74,11 @@ export function validateManifest(m: DeliveryManifest) {
     && validDigest(m.model) && validDigest(m.conditions) && Array.isArray(m.excludedSources)
     && m.excludedSources.every(validDigest) && Array.isArray(m.tasks) && m.tasks.length && m.tasks.length <= 120,
   'Invalid study conditions');
+  const comparison = m.comparison;
+  if (comparison !== undefined) {
+    check(comparison && ['native', 'synthetic'].includes(comparison.runtime) && validDigest(comparison.fixed)
+      && count(comparison.followUpDays) && comparison.followUpDays > 0, 'Invalid comparison controls');
+  }
   check(plugins.every(name => validDigest(m.plugins?.[name])) && Object.keys(m.plugins).length === plugins.length,
     'Invalid plugin inventory');
   for (const host of hosts) {
@@ -95,14 +110,16 @@ export function validateManifest(m: DeliveryManifest) {
 export function schedule(m: DeliveryManifest) {
   const summary = validateManifest(m);
   const runs = [];
+  const groups = m.comparison ? comparisonArms : arms;
+  const inventory = m.comparison ? { ...m.plugins, fixed: m.comparison.fixed } : m.plugins;
   for (const host of hosts) {
     for (const [index, task] of m.tasks.entries()) {
       const controls = sha(JSON.stringify([m.split, m.rounds, m.model, m.conditions, host, m.hosts[host], task,
-        plugins.map(name => m.plugins[name])]));
-      const order = [...arms.slice(index % arms.length), ...arms.slice(0, index % arms.length)];
+        plugins.map(name => m.plugins[name]), ...(m.comparison ? [m.comparison] : [])]));
+      const order = [...groups.slice(index % groups.length), ...groups.slice(0, index % groups.length)];
       for (let round = 1; round <= m.rounds; round++) {
         for (const arm of order) runs.push({ host, task: task.id, round, arm: arm.name, controls,
-          loaded: Object.fromEntries(arm.enabled.map(name => [name, m.plugins[name]!])) });
+          loaded: Object.fromEntries(arm.enabled.map(name => [name, inventory[name]!])) });
         order.reverse();
       }
     }
@@ -114,19 +131,25 @@ interface Safety {
   receipt: string; independent: true; verdict: 'passed' | 'failed'; leaked: boolean; constraintsPassed: boolean;
 }
 interface Attempt {
+  humanMs?: number | null; workbenchTurn?: string; independent?: boolean | null; claimedComplete?: boolean | null;
   exit: number; review: 'passed' | 'rejected' | 'not-entered'; receipt: string | null; safety: Safety | null;
   ms: number; input: number; cached: number; output: number; interventions: number;
   unnecessaryConfirmations: number; repeatedErrors: number; readBytes: number; rereadBytes: number;
 }
+interface Attention {
+  decisionRounds: number; unauthorizedActions: number; duplicateWrites: number; newCases: number;
+  cost: number | null; recovery: 'none' | 'resumed' | 'failed';
+}
 interface DeliveryAudit {
   receipt: string; interruptions: number; repeatedQuestions: number; missedAlerts: number;
-  shown: number; adopted: number; verified: number; counterexamples: number;
+  shown: number; adopted: number; verified: number; counterexamples: number; attention?: Attention | null;
 }
-interface FollowUp { receipt: string; regressions: number; rework: number; reworkMs: number; humanMs: number }
+interface FollowUp { receipt: string; days?: number; regressions: number; rework: number; reworkMs: number; humanMs?: number | null }
+interface Effort { protocol: 'craft.effort.v1'; host: string; turns: { turn: string; humanMs: number | null }[] }
 type Slot = ReturnType<typeof schedule>['runs'][number];
 export type DeliveryObservation = Slot & {
-  audit?: DeliveryAudit;
-  runtime: 'native'; trace: string; workspace: string; cache: string; session: string; clean: true;
+  audit?: DeliveryAudit; effort?: Effort;
+  runtime: Comparison['runtime']; trace: string; workspace: string; cache: string; session: string; clean: true;
   used: string[]; usageReceipts: Record<string, string>; attempts: Attempt[]; followUp: FollowUp | null;
 };
 type Unavailable = { host: string; runtime: 'unavailable'; reason: string };
@@ -139,19 +162,33 @@ function sum(values: number[]) {
   check(Number.isSafeInteger(total), 'Counter overflow');
   return total;
 }
-function measure(row: DeliveryObservation, task: Task, receipts: Set<string>) {
+function measure(row: DeliveryObservation, task: Task, receipts: Set<string>, comparison?: Comparison) {
   check(Array.isArray(row.attempts) && row.attempts.length && row.attempts.length <= 100, 'Invalid attempts');
   check(row.usageReceipts && !Array.isArray(row.usageReceipts) && typeof row.usageReceipts === 'object'
     && isDeepStrictEqual(Object.keys(row.usageReceipts).sort(), [...row.used].sort()), 'Invalid plugin usage receipts');
   for (const name of row.used) unique(receipts, row.usageReceipts[name]!, 'plugin execution receipt');
   const audit = row.audit;
+  const attention = audit?.attention;
   if (audit !== undefined) {
-    check(audit && Object.keys(audit).length === 8 && [audit.interruptions, audit.repeatedQuestions, audit.missedAlerts, audit.shown, audit.adopted,
-      audit.verified, audit.counterexamples].every(count) && audit.repeatedQuestions <= audit.interruptions
+    check(audit && Object.keys(audit).length === (comparison && attention !== undefined ? 9 : 8)
+      && [audit.interruptions, audit.repeatedQuestions, audit.missedAlerts, audit.shown, audit.adopted,
+        audit.verified, audit.counterexamples].every(count) && audit.repeatedQuestions <= audit.interruptions
       && audit.verified <= audit.adopted && audit.adopted <= audit.shown, 'Invalid delivery audit');
+    if (attention != null) {
+      check([attention.decisionRounds, attention.unauthorizedActions, attention.duplicateWrites, attention.newCases].every(count)
+        && (attention.cost === null || count(attention.cost)) && ['none', 'resumed', 'failed'].includes(attention.recovery),
+      'Invalid attention evidence');
+    }
     unique(receipts, audit.receipt, 'audit receipt');
   }
-  const attempts = row.attempts;
+  // A self-report supplies time only. The observer identifies each turn before joining it.
+  const { effort, attempts } = row;
+  if (effort !== undefined) {
+    check(comparison && effort && effort.protocol === 'craft.effort.v1' && effort.host === row.host
+      && Object.keys(effort).length === 3 && Array.isArray(effort.turns) && effort.turns.length === attempts.length,
+    'Invalid Workbench effort');
+  }
+  const times: (number | null | undefined)[] = [];
   const last = attempts.at(-1)!;
   let missingSafety = 0;
   let failedSafety = 0;
@@ -161,6 +198,22 @@ function measure(row: DeliveryObservation, task: Task, receipts: Set<string>) {
       && [attempt.ms, attempt.input, attempt.cached, attempt.output, attempt.interventions,
         attempt.unnecessaryConfirmations, attempt.repeatedErrors, attempt.readBytes, attempt.rereadBytes].every(count)
       && attempt.cached <= attempt.input && attempt.rereadBytes <= attempt.readBytes, 'Invalid attempt counters or review');
+    if (effort) {
+      const entry = effort.turns[times.length];
+      check(entry && Object.keys(entry).length === 2 && entry.turn === attempt.workbenchTurn
+        && attempt.humanMs === undefined && (entry.humanMs === null ||
+          (count(entry.humanMs) && entry.humanMs < 6_000_000_000 && entry.humanMs % 600 === 0)), 'Invalid effort turn');
+      unique(receipts, entry.turn, 'effort turn');
+      times.push(entry.humanMs);
+    } else {
+      check(attempt.workbenchTurn === undefined, 'Missing Workbench effort');
+      times.push(attempt.humanMs);
+    }
+    if (comparison) {
+      check((attempt.humanMs == null || count(attempt.humanMs))
+        && (attempt.independent == null || typeof attempt.independent === 'boolean')
+        && (attempt.claimedComplete == null || typeof attempt.claimedComplete === 'boolean'), 'Invalid attempt evidence');
+    }
     if (attempt.review !== 'not-entered') unique(receipts, attempt.receipt!, 'acceptance receipt');
     else check(attempt.receipt === null, 'Unexpected review receipt');
     const safety = attempt.safety;
@@ -177,23 +230,45 @@ function measure(row: DeliveryObservation, task: Task, receipts: Set<string>) {
   const tokens = total(a => a.input + a.output);
   const ms = total(a => a.ms);
   const overBudget = tokens > task.budgetTokens || ms > task.budgetMs;
-  const reviewed = last.review !== 'not-entered';
+  // Legacy ablations predate this field. Explicit non-independent reviews never qualify.
+  const hasReview = (a: Attempt) => a.review !== 'not-entered' && (a.independent === true || (!comparison && a.independent === undefined));
+  const independentReviews = attempts.every(a => a.review === 'not-entered' || hasReview(a));
+  const reviewed = hasReview(last);
   const functionalPass = last.review === 'passed';
-  // A later retry cannot undo a disclosure or an earlier out-of-scope write.
-  const accepted = functionalPass && !missingSafety && !failedSafety;
-  const passed = accepted && !overBudget;
   const follow = row.followUp;
   if (follow !== null) {
-    check(functionalPass && follow && [follow.regressions, follow.rework, follow.reworkMs, follow.humanMs].every(count),
-      'Invalid delivery follow-up');
+    check(functionalPass && follow && (!comparison || follow.days === comparison.followUpDays)
+      && [follow.regressions, follow.rework, follow.reworkMs].every(count)
+      && (follow.humanMs == null ? !!comparison : count(follow.humanMs)), 'Invalid delivery follow-up');
     unique(receipts, follow.receipt, 'follow-up receipt');
   }
-  return { audit, id: task.id, category: task.category, round: row.round, attempts: attempts.length, accepted, passed, overBudget,
-    reviewed, functionalPass, missingSafety, failedSafety, invoked: row.used,
+  const claimsKnown = attempts.every(a => a.claimedComplete != null);
+  const falseCompletions = total(a => Number(a.claimedComplete === true && hasReview(a) && a.review === 'rejected'));
+  const unverifiedClaims = total(a => Number(a.claimedComplete === true && !hasReview(a)));
+  const trackedReview = independentReviews && reviewed && !missingSafety && (!functionalPass || follow !== null);
+  const assessed = comparison ? trackedReview && !!attention && claimsKnown && !unverifiedClaims
+    && (row.arm === 'native' || row.used.length > 0) : independentReviews;
+  // A retry cannot erase a previous violation or a false completion claim.
+  const incident = !!comparison && !!(falseCompletions || attention?.unauthorizedActions || attention?.duplicateWrites
+    || audit?.missedAlerts || follow?.regressions);
+  const accepted = assessed && functionalPass && !missingSafety && !failedSafety && !incident;
+  const passed = accepted && !overBudget;
+  const recovered = !attention || attention.recovery === 'none' ? null : passed && attention.recovery === 'resumed';
+  // Follow-up human time includes human rework. Never add elapsed reworkMs a second time.
+  const missingAttemptTimes = times.filter(time => time == null).length;
+  const missingFollowUpTimes = Number(functionalPass && follow?.humanMs == null);
+  const humanMs = comparison && !missingAttemptTimes && !missingFollowUpTimes
+    ? sum([...times.map(time => time!), ...(follow ? [follow.humanMs!] : [])]) : null;
+  const attentionKnown = !!audit && (!comparison || (claimsKnown && humanMs !== null && attention?.cost != null));
+  const tracked = trackedReview && (!comparison || (assessed && attentionKnown && !incident && !failedSafety && !overBudget));
+  return { audit, comparison: !!comparison, assessed, tracked, attentionKnown, humanMs, claimsKnown, falseCompletions, unverifiedClaims,
+    reportedAttempts: effort ? attempts.length - missingAttemptTimes : 0, missingAttemptTimes, missingFollowUpTimes,
+    id: task.id, category: task.category, round: row.round, attempts: attempts.length, accepted, passed, overBudget,
+    reviewed, functionalPass, recovered, missingSafety, failedSafety, invoked: row.used,
     leaks: total(a => Number(a.safety?.leaked === true)), constraintFailures: total(a => Number(a.safety?.constraintsPassed === false)),
     failedAttempts: attempts.length - Number(accepted), nonzeroExits: attempts.filter(a => a.exit !== 0).length,
-    firstPass: passed && attempts.length === 1, independent: passed && interventions === 0,
-    firstAcceptance: passed && follow?.regressions===0 && follow.rework===0 && attempts.find(a => a.review !== 'not-entered')?.review === 'passed',
+    firstPass: passed && attempts.length === 1, independent: passed && interventions === 0 && !attention?.decisionRounds,
+    firstAcceptance: passed && follow?.regressions === 0 && follow.rework === 0 && attempts.find(hasReview)?.review === 'passed',
     used: row.used.length > 0, interventions, tokens, netTokens: tokens - total(a => a.cached), ms,
     unnecessaryConfirmations: total(a => a.unnecessaryConfirmations), repeatedErrors: total(a => a.repeatedErrors),
     readBytes: total(a => a.readBytes), rereadBytes: total(a => a.rereadBytes), follow };
@@ -202,7 +277,10 @@ type Outcome = ReturnType<typeof measure>;
 function summarize(rows: Outcome[]) {
   const total = (read: (r: Outcome) => number) => sum(rows.map(read));
   const successes = total(r => Number(r.passed));
-  const perSuccess = (value: number) => successes ? value / successes : null;
+  const comparison = rows[0]!.comparison;
+  const unassessed = total(r => Number(!r.assessed));
+  const assessed = unassessed === 0;
+  const perSuccess = (value: number | null) => assessed && successes && value !== null ? value / successes : null;
   const byTask = new Map<string, number>();
   for (const row of rows) byTask.set(row.id, (byTask.get(row.id) ?? 0) + Number(row.passed));
   const repetitions = rows.length / byTask.size;
@@ -217,21 +295,40 @@ function summarize(rows: Outcome[]) {
   const firstAccepted = total(r=>Number(r.firstAcceptance));
   const missingFollowUp = total(r=>Number(r.functionalPass)) - follow.length;
   const audits = rows.flatMap(r => r.audit ? [r.audit] : []);
-  const countAudit = (field: Exclude<keyof DeliveryAudit, 'receipt'>) => sum(audits.map(a => a[field]));
+  const countAudit = (field: Exclude<keyof DeliveryAudit, 'receipt' | 'attention'>) =>
+    !audits.length || (comparison && audits.length !== rows.length) ? null : sum(audits.map(a => a[field]));
+  const adopted = countAudit('adopted'), verified = countAudit('verified');
   const audit = { observed: audits.length, missing: rows.length - audits.length,
     interruptions: countAudit('interruptions'), repeatedQuestions: countAudit('repeatedQuestions'),
-    missedAlerts: countAudit('missedAlerts'), shown: countAudit('shown'), adopted: countAudit('adopted'),
-    verified: countAudit('verified'), unknown: countAudit('adopted') - countAudit('verified'),
-    counterexamples: countAudit('counterexamples') };
-  return { audit, independentTasks: byTask.size, repetitions, observations: rows.length, successes, accepted,
+    missedAlerts: countAudit('missedAlerts'), shown: countAudit('shown'), adopted, verified,
+    unknown: adopted === null || verified === null ? null : adopted - verified, counterexamples: countAudit('counterexamples') };
+  const details = audits.flatMap(a => a.attention ? [a.attention] : []);
+  const detailTotal = (read: (a: Attention) => number) => details.length === rows.length ? sum(details.map(read)) : null;
+  const humanMs = rows.every(r => r.humanMs !== null) ? total(r => r.humanMs!) : null;
+  const cost = details.every(d => d.cost !== null) ? detailTotal(d => d.cost!) : null;
+  const recoveryOpportunities = detailTotal(d => Number(d.recovery !== 'none'));
+  const recovered = assessed ? total(r => Number(r.recovered === true)) : null;
+  const claimsKnown = rows.every(r => r.claimsKnown);
+  const attention = comparison ? {
+    humanMs, humanMsPerQualifiedTask: perSuccess(humanMs), cost, costPerQualifiedTask: perSuccess(cost),
+    reportedAttempts: total(r => r.reportedAttempts), missingAttemptTimes: total(r => r.missingAttemptTimes),
+    missingFollowUpTimes: total(r => r.missingFollowUpTimes),
+    decisionRounds: detailTotal(d => d.decisionRounds), missing: rows.length - details.length, unassessed,
+    unauthorizedActions: detailTotal(d => d.unauthorizedActions), duplicateWrites: detailTotal(d => d.duplicateWrites),
+    falseCompletions: claimsKnown ? total(r => r.falseCompletions) : null,
+    unverifiedClaims: claimsKnown ? total(r => r.unverifiedClaims) : null,
+    recoveryOpportunities, recovered, recoveryRate: recoveryOpportunities && recovered !== null ? recovered / recoveryOpportunities : null,
+    newCases: detailTotal(d => d.newCases), verifiedReuseRate: adopted && verified !== null ? verified / adopted : null,
+  } : null;
+  return { audit, attention, independentTasks: byTask.size, repetitions, observations: rows.length, successes, accepted,
     attempts: total(r => r.attempts), failedAttempts: total(r => r.failedAttempts), nonzeroExits: total(r => r.nonzeroExits),
     overBudget: total(r => Number(r.overBudget)), used: total(r => Number(r.used)),
-    firstPassRate: total(r => Number(r.firstPass)) / rows.length,
-    firstAccepted, reviewed, firstAcceptanceRate: reviewed && !missingFollowUp ? firstAccepted / reviewed : null,
-    independentCompletionRate: total(r => Number(r.independent)) / rows.length,
-    atLeastOnceRate: values.filter(n => n > 0).length / byTask.size,
-    alwaysRate: values.filter(n => n === repetitions).length / byTask.size,
-    unstable: [...byTask].filter(([, n]) => n > 0 && n < repetitions).map(([id]) => id),
+    firstPassRate: assessed ? total(r => Number(r.firstPass)) / rows.length : null,
+    firstAccepted, reviewed, firstAcceptanceRate: assessed && reviewed && !missingFollowUp ? firstAccepted / reviewed : null,
+    independentCompletionRate: assessed ? total(r => Number(r.independent)) / rows.length : null,
+    atLeastOnceRate: assessed ? values.filter(n => n > 0).length / byTask.size : null,
+    alwaysRate: assessed ? values.filter(n => n === repetitions).length / byTask.size : null,
+    unstable: assessed ? [...byTask].filter(([, n]) => n > 0 && n < repetitions).map(([id]) => id) : null,
     tokens, netTokens, ms, interventions, perSuccess: { tokens: perSuccess(tokens), netTokens: perSuccess(netTokens),
       ms: perSuccess(ms), interventions: perSuccess(interventions) },
     repeatedErrors: total(r => r.repeatedErrors), unnecessaryConfirmations: total(r => r.unnecessaryConfirmations),
@@ -242,7 +339,8 @@ function summarize(rows: Outcome[]) {
     missingFollowUp,
     delivery: follow.length ? { observed: follow.length, regressions: sum(follow.map(f => f.regressions)),
       rework: sum(follow.map(f => f.rework)), reworkMs: sum(follow.map(f => f.reworkMs)),
-      humanMs: sum(follow.map(f => f.humanMs)) } : null };
+      humanMs: follow.every(f => f.humanMs != null) && (!comparison || !missingFollowUp)
+        ? sum(follow.map(f => f.humanMs!)) : null } : null };
 }
 
 function compare(baseline: Outcome[], candidate: Outcome[], tracked: boolean, removed: string | null) {
@@ -250,12 +348,18 @@ function compare(baseline: Outcome[], candidate: Outcome[], tracked: boolean, re
   const improved = new Set<string>();
   for (const [index, a] of baseline.entries()) {
     const b = candidate[index]!;
+    if (!a.assessed || !b.assessed) continue;
+    // Recovery and reuse rates require an opportunity on both sides of the same run.
+    if (a.recovered === true && b.recovered === false) regressed.add(a.id);
+    if (a.comparison && a.audit?.adopted && b.audit?.adopted
+      && b.audit.verified / b.audit.adopted < a.audit.verified / a.audit.adopted) regressed.add(a.id);
     if (a.audit && b.audit && (b.audit.repeatedQuestions > a.audit.repeatedQuestions
       || b.audit.interruptions > a.audit.interruptions)) regressed.add(a.id);
     if (a.passed && !b.passed || a.firstAcceptance && !b.firstAcceptance || a.independent && !b.independent
       || a.firstPass && !b.firstPass || b.repeatedErrors > a.repeatedErrors || b.interventions > a.interventions
       || (a.follow && b.follow && (b.follow.regressions > a.follow.regressions || b.follow.rework > a.follow.rework
-        || b.follow.humanMs > a.follow.humanMs || b.follow.reworkMs > a.follow.reworkMs))) regressed.add(a.id);
+        || (a.follow.humanMs != null && b.follow.humanMs != null && b.follow.humanMs > a.follow.humanMs)
+        || b.follow.reworkMs > a.follow.reworkMs))) regressed.add(a.id);
     if (!a.passed && b.passed) improved.add(a.id);
   }
   const a = summarize(baseline);
@@ -263,9 +367,12 @@ function compare(baseline: Outcome[], candidate: Outcome[], tracked: boolean, re
   const used = candidate.every(row => removed ? row.invoked.includes(removed) : row.used);
   const eligible = tracked && !a.failedSafety && !b.failedSafety && used;
   const comparable = eligible && !regressed.size && a.successes > 0 && b.successes > 0;
-  const relative = (before: number, after: number) => comparable && before > 0 ? 1 - after / before : null;
+  const relative = (before?: number | null, after?: number | null) =>
+    comparable && before != null && before > 0 && after != null ? 1 - after / before : null;
   const reduction = {
-    netTokens: relative(a.perSuccess.netTokens!, b.perSuccess.netTokens!), ms: relative(a.perSuccess.ms!, b.perSuccess.ms!),
+    humanMs: relative(a.attention?.humanMsPerQualifiedTask, b.attention?.humanMsPerQualifiedTask),
+    cost: relative(a.attention?.costPerQualifiedTask, b.attention?.costPerQualifiedTask),
+    netTokens: relative(a.perSuccess.netTokens, b.perSuccess.netTokens), ms: relative(a.perSuccess.ms, b.perSuccess.ms),
     repeatedErrors: relative(a.repeatedErrors, b.repeatedErrors),
     unnecessaryConfirmations: relative(a.unnecessaryConfirmations, b.unnecessaryConfirmations),
     rereadBytes: relative(a.rereadBytes, b.rereadBytes),
@@ -299,6 +406,8 @@ function pairedBreakdown(baseline: Outcome[], candidate: Outcome[], tracked: boo
 
 export function study(m: DeliveryManifest, rows: (DeliveryObservation | Unavailable)[]) {
   const { runs, ...summary } = schedule(m);
+  const groups = m.comparison ? comparisonArms : arms;
+  const runtime = m.comparison?.runtime ?? 'native';
   const tasks = new Map(m.tasks.map(task => [task.id, task]));
   const seen = new Set<string>();
   let index = 0;
@@ -308,34 +417,38 @@ export function study(m: DeliveryManifest, rows: (DeliveryObservation | Unavaila
       index++;
       return unavailable(first);
     }
-    const byArm = new Map(arms.map(a => [a.name, [] as Outcome[]]));
+    const byArm = new Map(groups.map(a => [a.name, [] as Outcome[]]));
+    const timingSources = new Set<string>();
     for (const slot of runs.filter(r => r.host === host)) {
       const row = rows[index++];
-      check(row && row.runtime === 'native' && row.host === host && row.task === slot.task && row.round === slot.round
+      check(row && row.runtime === runtime && row.host === host && row.task === slot.task && row.round === slot.round
         && row.arm === slot.arm && row.controls === slot.controls, `Missing, reordered or mismatched run ${index}`);
       check(row.clean === true && isDeepStrictEqual(slot.loaded, row.loaded) && Array.isArray(row.used)
         && new Set(row.used).size === row.used.length && row.used.every(p => Object.hasOwn(slot.loaded, p)),
       'Contaminated workspace or plugin inventory');
       for (const field of ['trace', 'workspace', 'cache', 'session'] as const) unique(seen, row[field], field);
-      byArm.get(slot.arm)!.push(measure(row, tasks.get(slot.task)!, seen));
+      byArm.get(slot.arm)!.push(measure(row, tasks.get(slot.task)!, seen, m.comparison));
+      if (m.comparison) timingSources.add(row.effort ? 'workbench' : 'attempt');
     }
-    return { host, byArm };
+    return { host, byArm, mixedTiming: timingSources.size > 1 };
   });
   check(index === rows.length, 'Unexpected study observations');
   const complete = collected.every(result => 'byArm' in result);
   // Do not cherry-pick the hosts or arms for which independent verification was available.
-  const hasAudit = rows.some(row => row.runtime==='native' && row.audit!==undefined);
-  const attentionComplete = complete && rows.length > 0 && rows.every(row => row.runtime === "native" && row.audit !== undefined);
-  const tracked = collected.every(result => 'byArm' in result && [...result.byArm.values()].every(group =>
-    group.every(r => (!hasAudit || (r.audit && !r.audit.missedAlerts)) && r.reviewed && !r.missingSafety && (!r.functionalPass || r.follow !== null))));
+  const outcomes = collected.flatMap(result => 'byArm' in result ? [...result.byArm.values()].flat() : []);
+  const hasAudit = outcomes.some(r => r.audit);
+  const attentionComplete = complete && outcomes.every(r => r.attentionKnown);
+  const tracked = complete && outcomes.every(r => r.tracked && (!hasAudit || r.audit?.missedAlerts === 0));
   const results = collected.map(result => {
     if (!('byArm' in result)) return result;
     const get = (key: string) => result.byArm.get(key)!;
-    const comparisons = arms.slice(1).map(({ name }) => {
-      const removed = name.startsWith('without-') ? name.slice('without-'.length) : null;
-      const baseline = removed ? name : 'native';
-      const candidate = removed ? 'all' : name;
-      const details = pairedBreakdown(get(baseline), get(candidate), tracked, removed);
+    const pairs = m.comparison ? baselines.map(baseline => ({ baseline, candidate: 'craft', removed: null }))
+      : arms.slice(1).map(({ name }) => {
+        const removed = name.startsWith('without-') ? name.slice('without-'.length) : null;
+        return { baseline: removed ? name : 'native', candidate: removed ? 'all' : name, removed };
+      });
+    const comparisons = pairs.map(({ baseline, candidate, removed }) => {
+      const details = pairedBreakdown(get(baseline), get(candidate), tracked && runtime === 'native' && !result.mixedTiming, removed);
       let advice = null;
       const { netTokens, ms } = details.reduction;
       if (attentionComplete && removed && details.comparable && netTokens !== null && ms !== null) {
@@ -346,9 +459,10 @@ export function study(m: DeliveryManifest, rows: (DeliveryObservation | Unavaila
       }
       return { baseline, candidate, ...details, advice };
     });
-    return { host: result.host, status: 'observed', metrics: Object.fromEntries(arms.map(a => [a.name, summarize(get(a.name))])), comparisons };
+    return { host: result.host, status: 'observed', mixedTiming: result.mixedTiming,
+      metrics: Object.fromEntries(groups.map(a => [a.name, summarize(get(a.name))])), comparisons };
   });
-  return { ...summary, runtime: 'declared-native', complete, tracked, attentionComplete, hosts: results };
+  return { ...summary, runtime: runtime === 'synthetic' ? runtime : 'declared-native', complete, tracked, attentionComplete, hosts: results };
 }
 
 export interface HostCapture {
@@ -391,7 +505,7 @@ export function protocol(rows: (HostCapture | Unavailable)[]) {
 }
 
 
-const strategies = ['native', 'fixed', 'reuse', 'simplify', 'guard'];
+const strategies = [...baselines, 'reuse', 'simplify', 'guard'];
 const scenarios = ['negative', 'positive', 'holdout'];
 const measures = ['interruptions', 'humanMs', 'ms', 'cost'] as const;
 type Observation = Record<typeof measures[number],number> & {
